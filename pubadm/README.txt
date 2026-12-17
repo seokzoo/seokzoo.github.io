@@ -15,6 +15,8 @@ Files
   fsrs.test.mjs, deck.test.mjs    node --test pubadm/fsrs.test.mjs pubadm/deck.test.mjs
   tools/sync_notion.mjs           노션 공개 페이지 → data/notion.json (블록 트리)
   tools/build.mjs                 notion.json + cards/*.json → tree.json, cards.json, outline/*.txt
+  tools/lint_cards.mjs            카드 품질 점검(중복 질문, 키워드-정답 불일치 등, 참고용)
+  HANDOFF.txt                     다른 과목에 같은 서비스를 만들 때의 안내
                                   + 커버리지 검사 (--missing: 카드 없는 노드 목록)
   tools/serve.mjs                 로컬 미리보기: node pubadm/tools/serve.mjs → http://127.0.0.1:8765/pubadm/
   data/cards/NN.json              직접 작성한 카드 (단원별)
