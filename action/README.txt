@@ -22,8 +22,9 @@ Data pipeline
   triggers the existing Pages deploy workflow through workflow_run.
 
   Prices: yfinance, auto_adjust=True (open and close adjusted by the same factor), aligned on
-  the SOXX calendar. NFCI: FRED CSV (no key); the Chicago Fed CSV is the fallback, and the
-  source with the most recent observation wins.
+  the SOXX calendar. NFCI: the Chicago Fed data API
+  (api.data.chicagofed.org/NFCI/nfci-data-series-csv.csv, no key) first, then FRED, then the
+  legacy chicagofed.org CSV (frozen at 2026-04-24). FRED tends to time out from GitHub Actions.
 
   Local refresh:  python3 action/scripts/fetch_data.py   (needs yfinance, pandas)
 
@@ -53,6 +54,3 @@ Validation (2011-01 .. 2026-11, data fetched 2026-12-17)
 
   Trade count and win rate match exactly; the remaining gap in the multiple is consistent with
   cash-leg (BIL vs other proxy), dividend adjustment and NFCI vintage differences.
-  Note: the local fetch could not reach FRED, so the committed NFCI file came from the Chicago
-  Fed CSV (last observation 2026-04-24). The scheduled workflow will replace it with FRED data;
-  the page shows a warning while the latest NFCI observation is over 3 weeks old.

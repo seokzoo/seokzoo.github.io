@@ -7,7 +7,7 @@ Writes (relative to this file's parent dir, i.e. action/data/):
   nfci.json    - weekly Chicago Fed NFCI (observation date = Friday)
   meta.json    - last update time and last trading date
 
-No API keys are used: prices come from yfinance, NFCI from FRED (fallback: Chicago Fed CSV).
+No API keys are used: prices come from yfinance, NFCI from the Chicago Fed data API (fallbacks: FRED, legacy CSV).
 """
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ import math
 import sys
 import time
 import urllib.request
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pandas as pd
@@ -25,8 +25,14 @@ import yfinance as yf
 
 START = "2009-01-01"
 TICKERS = ["SOXX", "SOXL", "SGOV", "BIL", "^VIX"]
-NFCI_URL = "https://fred.stlouisfed.org/graph/fredgraph.csv?id=NFCI"
-NFCI_FALLBACK_URL = "https://www.chicagofed.org/-/media/publications/nfci/nfci-data-series-csv.csv"
+# NFCI sources, tried in order. The Chicago Fed data API is the publisher's own feed and is
+# reachable from GitHub Actions; FRED often times out there; the legacy CSV stopped updating.
+NFCI_SOURCES = {
+    "chicagofed-api": "https://api.data.chicagofed.org/NFCI/nfci-data-series-csv.csv",
+    "fred": "https://fred.stlouisfed.org/graph/fredgraph.csv?id=NFCI",
+    "chicagofed-legacy": "https://www.chicagofed.org/-/media/publications/nfci/nfci-data-series-csv.csv",
+}
+NFCI_FRESH_DAYS = 14  # stop at the first source whose last observation is this recent
 OUT_DIR = Path(__file__).resolve().parent.parent / "data"
 
 
@@ -82,34 +88,35 @@ def _get(url: str, timeout: int = 60) -> str:
         return r.read().decode()
 
 
-def _nfci_fred() -> pd.DataFrame:
-    df = pd.read_csv(io.StringIO(retry(lambda: _get(NFCI_URL), tries=3)))
-    df = df.iloc[:, :2]
-    df.columns = ["date", "v"]
-    return df
-
-
-def _nfci_chicagofed() -> pd.DataFrame:
-    df = pd.read_csv(io.StringIO(retry(lambda: _get(NFCI_FALLBACK_URL), tries=3)))
-    df = df[["Friday_of_Week", "NFCI"]]
-    df.columns = ["date", "v"]
-    df["date"] = pd.to_datetime(df["date"], format="%m/%d/%Y").dt.strftime("%Y-%m-%d")
-    return df
+def _parse_nfci(raw: str) -> pd.DataFrame:
+    df = pd.read_csv(io.StringIO(raw))
+    if "Friday_of_Week" in df.columns:  # Chicago Fed layout
+        df = df[["Friday_of_Week", "NFCI"]]
+        df.columns = ["date", "v"]
+        df["date"] = pd.to_datetime(df["date"], format="%m/%d/%Y").dt.strftime("%Y-%m-%d")
+    else:  # FRED layout: observation_date,NFCI
+        df = df.iloc[:, :2]
+        df.columns = ["date", "v"]
+    df = df[pd.to_numeric(df["v"], errors="coerce").notna()]
+    return df[df["date"] >= "2008-01-01"]
 
 
 def fetch_nfci() -> tuple[dict, str]:
-    """Try FRED and the Chicago Fed CSV; keep whichever has the most recent observation."""
+    """Use the first source with a recent observation; otherwise the freshest one that worked."""
     best, best_src = None, None
-    for src, fn in (("fred", _nfci_fred), ("chicagofed", _nfci_chicagofed)):
+    fresh_cutoff = (datetime.now(timezone.utc) - timedelta(days=NFCI_FRESH_DAYS)).strftime("%Y-%m-%d")
+    for src, url in NFCI_SOURCES.items():
         try:
-            df = fn()
+            df = _parse_nfci(retry(lambda: _get(url, timeout=30), tries=2))
         except Exception as e:  # noqa: BLE001
             print(f"NFCI source {src} failed: {e}", file=sys.stderr)
             continue
-        df = df[pd.to_numeric(df["v"], errors="coerce").notna()]
-        df = df[df["date"] >= "2008-01-01"]
-        if best is None or df["date"].iloc[-1] > best["date"].iloc[-1]:
+        last = df["date"].iloc[-1]
+        print(f"NFCI source {src}: last observation {last}")
+        if best is None or last > best["date"].iloc[-1]:
             best, best_src = df, src
+        if last >= fresh_cutoff:
+            break
     if best is None:
         raise RuntimeError("all NFCI sources failed")
     return {"dates": best["date"].tolist(), "v": [round(float(x), 5) for x in best["v"]]}, best_src
@@ -134,7 +141,7 @@ def main() -> None:
             "updatedAt": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "lastDate": prices["dates"][-1],
             "nfciLastObs": nfci["dates"][-1],
-            "sources": {"prices": "Yahoo Finance via yfinance (auto_adjust=True)", "nfci": NFCI_URL if nfci_src == "fred" else NFCI_FALLBACK_URL},
+            "sources": {"prices": "Yahoo Finance via yfinance (auto_adjust=True)", "nfci": NFCI_SOURCES[nfci_src]},
         }
         (OUT_DIR / "meta.json").write_text(json.dumps(meta, indent=1))
     print(f"lastDate={prices['dates'][-1]} nfci={nfci['dates'][-1]} changed={changed}")
