@@ -15,6 +15,7 @@
   --soxl: #d9480f;
   --soxx: #2563eb;
   --sgov: #7c6fd6;
+  --svix: #0891b2;
   --sma20: #f59e0b;
   --sma200: #64748b;
   --cross: rgba(22, 24, 29, 0.45);
@@ -39,6 +40,7 @@
     --soxl: #ff7a45;
     --soxx: #60a5fa;
     --sgov: #a59cf0;
+    --svix: #22d3ee;
     --sma20: #fbbf24;
     --sma200: #94a3b8;
     --cross: rgba(232, 234, 238, 0.5);
@@ -104,6 +106,53 @@ h2 {
 }
 .card-head h2 {
   margin: 0;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+/* strategy tabs */
+.tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.tabs button {
+  font: inherit;
+  text-align: left;
+  color: var(--muted);
+  background: none;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 8px 12px;
+  cursor: pointer;
+  min-width: 0;
+}
+.tabs button b {
+  display: block;
+  font-size: 0.95rem;
+}
+.tabs .t-now {
+  display: block;
+  font-size: 0.78rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tabs button[aria-selected="true"] {
+  background: var(--card);
+  color: var(--ink);
+  border-color: var(--ink);
+  box-shadow: 0 0 0 1px var(--ink) inset;
+}
+.tabs button.act .t-now {
+  color: var(--warn);
+  font-weight: 700;
+}
+.no-model #view > .card:not(#action) {
+  display: none;
 }
 
 /* banners */
@@ -189,6 +238,12 @@ h2 {
 .action-card.t-buy .kind {
   background: var(--soxl);
   color: #fff;
+}
+.action-card.t-svix {
+  border-color: var(--svix);
+}
+.action-card.t-svix .kind {
+  background: var(--svix);
 }
 .action-card.t-sell,
 .action-card.t-stop {
@@ -442,6 +497,19 @@ td.pos {
 }
 td.neg {
   color: var(--bad);
+}
+tr.sub td {
+  color: var(--muted);
+  font-size: 0.76rem;
+  padding-top: 12px;
+}
+.notes ul {
+  margin: 0 0 8px;
+  padding-left: 1.1em;
+  font-size: 0.88rem;
+}
+.notes li + li {
+  margin-top: 6px;
 }
 .eq {
   margin: 12px 0;

@@ -1,6 +1,6 @@
 name: Update action data
 
-# Refreshes action/data/*.json (prices + NFCI) for the /action page after the US close.
+# Refreshes action/data/*.json (prices, NFCI, VIX tab) for the /action page after the US close.
 # A successful run triggers "Deploy Quartz site to GitHub Pages" via workflow_run.
 on:
   schedule:
@@ -31,7 +31,7 @@ jobs:
         with:
           node-version: 22
       - name: Engine tests
-        run: node --test action/engine.test.mjs
+        run: node --test action/engine.test.mjs action/vix-engine.test.mjs
       - name: Commit if changed
         run: |
           if git diff --quiet -- action/data; then

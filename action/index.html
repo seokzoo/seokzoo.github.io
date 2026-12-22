@@ -22,9 +22,17 @@
       <header class="top">
         <div>
           <h1>Action Now</h1>
-          <p class="sub">VIX 공포 구간 반도체 3배 스윙 · SOXX·VIX·NFCI 종가 → 다음 거래일 시가에 SOXL 매매</p>
+          <p class="sub" data-for="soxx">VIX 공포 구간 반도체 3배 스윙 · SOXX·VIX·NFCI 종가 → 다음 거래일 시가에 SOXL 매매</p>
+          <p class="sub" data-for="vix" hidden>변동성 보험료가 비싸고 시장이 과열되지 않았을 때만 SVIX · VIX·VIX3M·SPY 종가 → 다음 거래일 시가에 SVIX 매매</p>
         </div>
       </header>
+
+      <div id="tabs" class="tabs" role="tablist" aria-label="전략">
+        <button role="tab" id="tab-soxx" data-tab="soxx" aria-controls="view" aria-selected="true"><b>SOXX</b><span class="t-now">…</span></button>
+        <button role="tab" id="tab-vix" data-tab="vix" aria-controls="view" aria-selected="false" tabindex="-1"><b>VIX</b><span class="t-now">…</span></button>
+      </div>
+
+      <div id="view" role="tabpanel">
 
       <div id="banners"></div>
 
@@ -68,7 +76,39 @@
         </details>
       </section>
 
-      <section class="card">
+      <section class="card notes" data-for="vix" hidden>
+        <h2>이 백테스트를 믿을 수 있는 범위</h2>
+        <ul>
+          <li><b>실전 기대치는 더 낮게 잡으세요.</b> 규칙은 2011~2026년 전체를 보고 골랐습니다. 임계값을 매년 그때까지의 데이터만으로 다시 고르면(2015~2026) 샤프 1.1~1.2, 연 31~39%, 최대 낙폭 −41~−52%입니다. 어떤 보조 지표를 쓸지까지 과거 데이터에만 맡기면 샤프 0.6~0.9, 연 9~26%로 더 낮아집니다.</li>
+          <li><b>보조 지표 두 개의 효과:</b> SPY 과열 필터(30일 7% 미만)와 눌림 조건(50일선 −1% 아래)을 더해 샤프가 1.04에서 1.43으로 올랐습니다. SPY 시계열을 무작위로 밀어 만든 가짜 지표 400개로 같은 탐색을 해 보면, 실제 결과를 넘은 경우는 없었습니다.</li>
+          <li><b>NFCI를 쓰지 않는 이유:</b> 지금 공개된 NFCI로 백테스트하면 4주 완화 조건이 연 54%로 좋아 보이지만, 나중에 수정된 값이 섞인 결과입니다. 매주 실제로 발표됐던 값으로 다시 계산하면 샤프 0.6, 최대 낙폭 −80%로 무너집니다.</li>
+          <li><b>수익이 몇 해에 몰려 있습니다.</b> 2012년(+183%), 2020년(+141%), 2021년(+169%), 2023년(+203%)이 대부분입니다. 2017~2019년은 신호가 거의 없어 연 1~7%였고, 2022년은 −10%였습니다.</li>
+          <li><b>시가 체결이 중요합니다.</b> 신호 다음 날 시가가 아니라 종가에 체결하면 샤프 0.97, 연 30%, 최대 낙폭 −47%가 됩니다. 매매비용이 편도 0.3%면 샤프 1.18, 연 38%입니다.</li>
+          <li><b>하루에 크게 잃을 수 있습니다.</b> 보유 중 최악의 하루는 −21%(2021-01-27)였지만, SVIX 자체는 2024-08-05 하루에 −39%였습니다. 2018년 2월에는 당시의 −1배 상품(SVXY)이 이틀 만에 −89%가 됐습니다. 이 전략은 두 번 모두 SGOV였지만, 보유 중에 같은 일이 생기면 막을 방법이 없습니다.</li>
+          <li><b>2022-03-30 이전은 합성 가격입니다.</b> SVIX가 추종하는 Cboe SHORTVOL 지수에서 연 6%를 비용으로 빼고, 시가는 VIXY의 야간 수익률로 추정했습니다. 상장 후 실제 SVIX와 지수의 일간 상관은 0.99입니다.</li>
+          <li><b>UVIX를 사지 않는 이유:</b> 극단적 공포(VIX/VIX3M 1.1 초과)에 UVIX 30%를 더하면 샤프가 1.43에서 1.51로 오르지만, 2020년 3월 한 번을 빼면 1.39로 이점이 사라지고 상장 이후 실제 구간에서는 1.62에서 1.43으로 나빠졌습니다.</li>
+        </ul>
+        <p class="muted small">2026-12-22 분석 기준 고정 수치입니다. 위 백테스트 표는 매일 다시 계산됩니다.</p>
+      </section>
+
+      <section class="card" data-for="vix" hidden>
+        <h2>설정</h2>
+        <form id="vixSettings" class="settings">
+          <fieldset>
+            <legend>내 실제 포지션</legend>
+            <label><input type="radio" name="pos" value="model" checked /> 모델 상태를 따름</label>
+            <label><input type="radio" name="pos" value="svix" /> SVIX 보유 중</label>
+            <label><input type="radio" name="pos" value="flat" /> SVIX 미보유</label>
+            <div class="row" id="svixFields">
+              <label>진입가(수정주가) <input type="number" step="0.01" min="0" name="entryPrice" inputmode="decimal" placeholder="선택" /></label>
+            </div>
+            <p class="muted small">이 브라우저(localStorage)에만 저장됩니다. 진입가는 수익률 표시에만 쓰이고 판정에는 영향을 주지 않습니다. 백테스트는 모델 기준 그대로입니다.</p>
+          </fieldset>
+          <div class="row"><button type="submit" class="primary">저장</button><button type="button" id="vixReset">초기화</button></div>
+        </form>
+      </section>
+
+      <section class="card" data-for="soxx">
         <h2>설정</h2>
         <form id="settings" class="settings">
           <fieldset>
@@ -91,6 +131,8 @@
           <div class="row"><button type="submit" class="primary">저장</button><button type="button" id="reset">초기화</button></div>
         </form>
       </section>
+
+      </div>
 
       <footer class="foot">
         <p><strong>백테스트 기반 규칙 계산 결과이며 투자 권유가 아닙니다.</strong> 과거 성과는 미래 수익을 보장하지 않으며, 레버리지 ETF는 원금 손실 위험이 큽니다.</p>

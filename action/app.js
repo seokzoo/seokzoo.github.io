@@ -1,25 +1,22 @@
-import { runStrategy, DEFAULTS, nextTradingDay, lastCompletedSession, tradingDaysBetween } from "./engine.js";
+// Page shell (tabs, shared charts) and the SOXX tab. The VIX tab's content lives in vix-view.js.
+import { runStrategy, DEFAULTS, nextTradingDay } from "./engine.js";
+import { $, NAME, COLOR, f1, f2, pct, spct, mult, kdate, esc, cssVar, staleBanner, showAction, svgBullet, svgSpark, gauge } from "./ui.js";
+import { vixView } from "./vix-view.js";
 
-const $ = (s) => document.querySelector(s);
 const LS_KEY = "fearSniper.settings.v1";
-const NAME = { SOXL: "SOXL", SOXX: "SOXX", CASH: "SGOV" };
-
-// ---------- formatting ----------
-const f1 = (x) => (x == null ? "–" : x.toFixed(1));
-const f2 = (x) => (x == null ? "–" : x.toFixed(2));
-const pct = (x, d = 1) => (x == null ? "–" : `${(x * 100).toFixed(d)}%`);
-const spct = (x, d = 1) => (x == null ? "–" : `${x > 0 ? "+" : ""}${(x * 100).toFixed(d)}%`);
-const signed = (x, d = 1) => (x == null ? "–" : `${x > 0 ? "+" : x < 0 ? "−" : ""}${Math.abs(x).toFixed(d)}`);
-const mult = (x) => (x >= 100 ? `${Math.round(x).toLocaleString()}배` : `${x.toFixed(1)}배`);
-const wk = ["일", "월", "화", "수", "목", "금", "토"];
-const kdate = (d) => (d ? `${d.slice(0, 4)}.${d.slice(5, 7)}.${d.slice(8)} (${wk[new Date(d + "T00:00:00Z").getUTCDay()]})` : "–");
-const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
-const cssVar = (n) => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
 
 // ---------- state ----------
-let DATA = null; // { prices, nfci, meta }
-let MODEL = null; // model replay (backtest + charts)
-let USER = null; // replay with the user's real position (action card), or MODEL
+let DATA = null; // { prices, nfci, meta, vix, synth }
+let tab = location.hash === "#vix" ? "vix" : "soxx";
+let SOXX = null; // SOXX tab model replay (backtest + charts)
+let USER = null; // SOXX replay with the user's real position (action card), or SOXX
+let MODEL = null; // model replay of the tab on screen, read by the shared charts
+// What each tab puts into the shared page sections
+const VIEWS = {
+  soxx: { compute: computeSoxx, summary: () => describeAction(USER.days.at(-1)), renderBanners, renderAction, renderGauges, renderState, renderBacktest, renderSources, chartSpecs, tipHtml, equitySeries },
+  vix: vixView,
+};
+const MODELS = { soxx: null, vix: null };
 let settings = loadSettings();
 let range = 126;
 let hover = null,
@@ -38,26 +35,35 @@ async function boot() {
   try {
     const meta = await fetch("data/meta.json", { cache: "no-store" }).then((r) => r.json());
     const v = encodeURIComponent(meta.updatedAt || Date.now());
-    const [prices, nfci] = await Promise.all([
-      fetch(`data/prices.json?v=${v}`).then((r) => r.json()),
-      fetch(`data/nfci.json?v=${v}`).then((r) => r.json()),
-    ]);
-    DATA = { prices, nfci, meta };
+    const get = (f) =>
+      fetch(`data/${f}?v=${v}`).then((r) => {
+        if (!r.ok) throw new Error(`${f} (${r.status})`);
+        return r.json();
+      });
+    // The VIX files are optional so that a problem there never takes the SOXX tab down
+    const optional = (f) => get(f).catch((e) => (console.error(e), null));
+    const [prices, nfci, vix, synth] = await Promise.all([get("prices.json"), get("nfci.json"), optional("vix.json"), optional("svix_synthetic.json")]);
+    DATA = { prices, nfci, meta, vix, synth };
   } catch (e) {
     $("#action").innerHTML = `<p class="banner bad">데이터를 불러오지 못했습니다: ${esc(e.message)}</p>`;
     return;
   }
   initSettingsForm();
+  vixView.initSettings(() => {
+    compute();
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  });
   initRange();
+  initTabs();
   compute();
   new ResizeObserver(() => drawCharts()).observe($("#charts"));
   matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => renderAll());
 }
 
-function compute() {
+function computeSoxx() {
   const opt = { rsiMethod: settings.rsi };
-  MODEL = runStrategy(DATA.prices, DATA.nfci, opt);
-  USER = MODEL;
+  SOXX = runStrategy(DATA.prices, DATA.nfci, opt);
+  USER = SOXX;
   if (settings.pos === "soxl" && settings.entryDate) {
     USER = runStrategy(DATA.prices, DATA.nfci, opt, {
       type: "soxl",
@@ -68,28 +74,77 @@ function compute() {
   } else if (settings.pos === "flat") {
     USER = runStrategy(DATA.prices, DATA.nfci, opt, { type: "flat" });
   }
+  return SOXX;
+}
+
+function compute() {
+  MODELS.soxx = VIEWS.soxx.compute();
+  try {
+    MODELS.vix = VIEWS.vix.compute(DATA);
+  } catch (e) {
+    console.error(e);
+    MODELS.vix = null;
+  }
   renderAll();
 }
 
 function renderAll() {
-  renderBanners();
-  renderAction();
-  renderGauges();
-  renderState();
-  buildCharts();
-  renderBacktest();
-  renderSources();
+  renderTabs();
+  MODEL = MODELS[tab];
+  document.body.classList.toggle("no-model", !MODEL);
+  if (!MODEL) {
+    $("#banners").innerHTML = "";
+    $("#action").className = "card action-card";
+    $("#action").innerHTML = `<p class="banner bad">VIX 데이터를 불러오지 못했습니다. 잠시 후 새로고침해 주세요.</p>`;
+    return;
+  }
+  const view = VIEWS[tab];
+  view.renderBanners();
+  view.renderAction();
+  view.renderGauges();
+  view.renderState();
+  buildCharts(view.chartSpecs());
+  view.renderBacktest();
+  drawEquity(view.equitySeries());
+  view.renderSources();
+}
+
+// ---------- tabs ----------
+function initTabs() {
+  const list = $("#tabs");
+  const select = (t, focus) => {
+    if (t === tab) return;
+    tab = t;
+    history.replaceState(null, "", t === "vix" ? "#vix" : location.pathname + location.search);
+    renderAll();
+    if (focus) list.querySelector(`[data-tab="${t}"]`).focus();
+  };
+  list.addEventListener("click", (e) => {
+    const b = e.target.closest("[data-tab]");
+    if (b) select(b.dataset.tab);
+  });
+  list.addEventListener("keydown", (e) => {
+    if (e.key === "ArrowLeft" || e.key === "ArrowRight") select(tab === "vix" ? "soxx" : "vix", true);
+  });
+  addEventListener("hashchange", () => select(location.hash === "#vix" ? "vix" : "soxx"));
+}
+
+function renderTabs() {
+  for (const b of $("#tabs").querySelectorAll("[data-tab]")) {
+    const on = b.dataset.tab === tab;
+    b.setAttribute("aria-selected", on);
+    b.tabIndex = on ? 0 : -1;
+    const d = MODELS[b.dataset.tab] ? VIEWS[b.dataset.tab].summary() : null;
+    b.querySelector(".t-now").textContent = d ? d.title : "데이터 없음";
+    b.classList.toggle("act", !!d && d.cls !== "t-hold");
+  }
+  for (const el of document.querySelectorAll("[data-for]")) el.hidden = el.dataset.for !== tab;
 }
 
 // ---------- banners ----------
 function renderBanners() {
   const last = DATA.prices.dates.at(-1);
-  const expected = lastCompletedSession(new Date());
-  const lag = tradingDaysBetween(last, expected);
-  const out = [];
-  if (lag >= 2)
-    out.push(`<div class="banner bad">⚠ 데이터가 오래되었습니다: 마지막 종가 ${kdate(last)}, 이후 ${lag}거래일이 반영되지 않았습니다. 아래 액션은 최신 시장을 반영하지 않습니다.</div>`);
-  else if (lag === 1) out.push(`<div class="banner info">최근 거래일(${kdate(expected)}) 종가가 아직 반영되지 않았습니다. 데이터는 매일 미국 장 마감 후 자동 갱신됩니다.</div>`);
+  const out = [staleBanner(last)];
   const nf = USER.days.at(-1).ind;
   if (nf.nfciObs && (Date.parse(last) - Date.parse(nf.nfciObs)) / 864e5 > 21)
     out.push(`<div class="banner warn">⚠ NFCI 최신 관측치가 ${kdate(nf.nfciObs)}입니다(3주 이상 경과). NFCI 데이터 소스 갱신을 확인하세요.</div>`);
@@ -125,14 +180,6 @@ function describeAction(day) {
   }
 }
 
-function allocBar(alloc) {
-  const color = { SOXL: "var(--soxl)", SOXX: "var(--soxx)", CASH: "var(--sgov)" };
-  const parts = Object.entries(alloc).filter(([, w]) => w > 0.0001);
-  return `<div class="alloc" role="img" aria-label="${parts.map(([k, w]) => `${NAME[k]} ${Math.round(w * 100)}%`).join(", ")}">${parts
-    .map(([k, w]) => `<span style="width:${w * 100}%;background:${color[k]}"></span>`)
-    .join("")}</div><div class="alloc-legend">${parts.map(([k, w]) => `<span><i class="dot" style="background:${color[k]}"></i>${NAME[k]} ${Math.round(w * 100)}%</span>`).join("")}</div>`;
-}
-
 // With a manual "holding SOXL" position, an exit the rules already called for is still owed.
 function overdueExit() {
   if (settings.pos !== "soxl" || !settings.entryDate) return null;
@@ -155,71 +202,10 @@ function renderAction() {
       alloc: { [to]: 1 },
     };
   }
-  const exec = nextTradingDay(day.date);
-  const el = $("#action");
-  el.className = `card action-card ${d.cls}`;
-  el.innerHTML = `
-    <div class="when"><span>기준 <b>${kdate(day.date)} 종가</b></span><span>체결 예정 <b>${kdate(exec)} 시가</b></span></div>
-    <span class="kind">${d.kind}</span>
-    <div class="title">${esc(d.title)}</div>
-    ${d.sub ? `<p class="reason"><b>${esc(d.sub)}</b></p>` : ""}
-    <p class="reason muted">사유: ${esc(od ? od.action.reason : day.action.reason)}</p>
-    ${d.alloc ? allocBar(d.alloc) : ""}`;
+  showAction(day.date, d, od ? od.action.reason : day.action.reason);
 }
 
 // ---------- gauges ----------
-function svgBullet({ min, max, value, thr, dir, marks = [] }) {
-  const W = 200,
-    H = 26,
-    pad = 4;
-  const x = (v) => pad + ((Math.min(max, Math.max(min, v)) - min) / (max - min)) * (W - 2 * pad);
-  let zone = "";
-  if (thr != null && dir) {
-    const [a, b] = dir === "le" ? [x(min), x(thr)] : [x(thr), x(max)];
-    zone = `<rect x="${a}" y="7" width="${b - a}" height="10" fill="var(--met-bg)"/>`;
-  }
-  const met = thr == null ? null : dir === "le" ? value <= thr : value >= thr;
-  const mcol = met == null ? "var(--ink)" : met ? "var(--met)" : "var(--unmet)";
-  const vx = value == null ? null : x(value);
-  return `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-hidden="true">
-    <rect x="${pad}" y="10" width="${W - 2 * pad}" height="4" rx="2" fill="var(--grid)"/>
-    ${zone}
-    ${thr != null ? `<line x1="${x(thr)}" x2="${x(thr)}" y1="3" y2="21" stroke="var(--ink)" stroke-width="1.5"/>` : ""}
-    ${marks.map((m) => `<line x1="${x(m)}" x2="${x(m)}" y1="6" y2="18" stroke="var(--muted)" stroke-dasharray="2 2"/>`).join("")}
-    ${vx != null ? `<path d="M${vx - 6} 2 L${vx + 6} 2 L${vx} 11 Z" fill="${mcol}"/><rect x="${vx - 1.5}" y="8" width="3" height="12" fill="${mcol}"/>` : ""}
-  </svg>
-  <div class="small muted" style="display:flex;justify-content:space-between;font-size:.68rem"><span>${min}</span><span>${max}</span></div>`;
-}
-
-function svgSpark(vals, thr) {
-  const W = 200,
-    H = 34;
-  const v = vals.filter((x) => x != null);
-  if (v.length < 2) return "";
-  let lo = Math.min(...v, thr ?? Infinity),
-    hi = Math.max(...v, thr ?? -Infinity);
-  if (hi === lo) hi = lo + 1;
-  const y = (t) => H - 2 - ((t - lo) / (hi - lo)) * (H - 4);
-  const pts = vals.map((t, i) => (t == null ? null : `${(i / (vals.length - 1)) * W},${y(t)}`)).filter(Boolean);
-  return `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-hidden="true" style="margin-top:4px">
-    ${thr != null ? `<line x1="0" x2="${W}" y1="${y(thr)}" y2="${y(thr)}" stroke="var(--muted)" stroke-dasharray="3 3"/>` : ""}
-    <polyline points="${pts.join(" ")}" fill="none" stroke="var(--ink)" stroke-width="1.4" vector-effect="non-scaling-stroke"/>
-    <circle cx="${pts.at(-1).split(",")[0]}" cy="${pts.at(-1).split(",")[1]}" r="2.5" fill="var(--ink)"/>
-  </svg><div class="g-note">최근 60거래일</div>`;
-}
-
-function gauge({ title, value, unit = "", met, badge, bullet, dist, note, spark, focus, dim }) {
-  const b = badge ?? (met == null ? "" : met ? `<span class="badge met">✓ 충족</span>` : `<span class="badge">✗ 미충족</span>`);
-  return `<div class="gauge ${focus ? "focus" : ""} ${dim ? "dim" : ""}">
-    <div class="g-head"><span>${title}</span>${b}</div>
-    <div class="g-val num">${value}<small>${unit}</small></div>
-    ${bullet ?? ""}
-    ${dist ? `<p class="g-dist num">${dist}</p>` : ""}
-    ${note ? `<p class="g-note">${note}</p>` : ""}
-    ${spark ?? ""}
-  </div>`;
-}
-
 function renderGauges() {
   const days = USER.days;
   const day = days.at(-1);
@@ -379,7 +365,7 @@ function renderState() {
     items.push(["20일선 아래 연속", `${S.below}일`]);
   }
   items.push(["쿨다운 잔여", S.cooldown > 0 ? `${S.cooldown}거래일` : "없음"]);
-  const lastTrade = MODEL.trades.at(-1);
+  const lastTrade = SOXX.trades.at(-1);
   if (settings.pos === "model" && lastTrade) items.push(["최근 모델 거래", `${lastTrade.entryDate} → ${lastTrade.exitDate ?? "보유 중"} (${spct(lastTrade.ret)})`]);
   $("#state").innerHTML = items.map(([k, v]) => `<div><dt>${k}</dt><dd>${esc(v)}</dd></div>`).join("");
 }
@@ -403,16 +389,15 @@ function visibleRange() {
   return [a, n - 1];
 }
 
-function buildCharts() {
-  const days = MODEL.days;
-  const o = MODEL.opts;
-  const col = (k) => cssVar(k);
-  const trades = MODEL.trades;
+function chartSpecs() {
+  const days = SOXX.days;
+  const o = SOXX.opts;
+  const trades = SOXX.trades;
   const markers = [];
   for (const d of days) {
-    if (d.executed === "BUY") markers.push({ i: d.i - MODEL.s0, kind: "buy" });
-    else if (d.executed === "SELL") markers.push({ i: d.i - MODEL.s0, kind: "sell" });
-    else if (d.executed === "STOP") markers.push({ i: d.i - MODEL.s0, kind: "stop" });
+    if (d.executed === "BUY") markers.push({ i: d.i - SOXX.s0, kind: "buy" });
+    else if (d.executed === "SELL") markers.push({ i: d.i - SOXX.s0, kind: "sell" });
+    else if (d.executed === "STOP") markers.push({ i: d.i - SOXX.s0, kind: "stop" });
   }
   const holdSoxl = days.map((d) => (d.holding.SOXL || 0) > 0);
   const idx = Object.fromEntries(days.map((d, k) => [d.date, k]));
@@ -455,6 +440,7 @@ function buildCharts() {
       title: "신호 타임라인: RSI · VIX · NFCI · 3개 충족 / 보유 자산",
       h: 78,
       strip: {
+        labels: ["RSI", "VIX", "NFCI", "3/3"],
         rows: [days.map((d) => d.cond.rsi), days.map((d) => d.cond.vix), days.map((d) => d.cond.nfci), days.map((d) => d.cond.all)],
         hold: days.map((d) => (d.holding.SOXL > 0 ? "SOXL" : d.holding.SOXX > 0 ? "SOXX" : "CASH")),
       },
@@ -478,6 +464,18 @@ function buildCharts() {
       xAxis: true,
     },
   ];
+  const legend = [
+    ["--soxx", "SOXX"],
+    ["--sma20", "20일선"],
+    ["--sma200", "200일선"],
+    ["--soxl", "SOXL"],
+    ["--sgov", "SGOV / 비중 w"],
+    ["--met", "조건 충족"],
+  ];
+  return { specs, legend };
+}
+
+function buildCharts({ specs, legend }) {
   const root = $("#charts");
   root.innerHTML = "";
   PANELS.length = 0;
@@ -486,18 +484,11 @@ function buildCharts() {
     div.className = "panel";
     div.innerHTML = `<div class="p-title">${esc(sp.title)}</div><canvas class="base"></canvas><canvas class="ov"></canvas>`;
     root.appendChild(div);
-    const p = { sp, div, base: div.querySelector(".base"), ov: div.querySelector(".ov"), col };
+    const p = { sp, div, base: div.querySelector(".base"), ov: div.querySelector(".ov"), col: cssVar };
     PANELS.push(p);
     bindPointer(p);
   }
-  $("#legend").innerHTML = [
-    ["--soxx", "SOXX"],
-    ["--sma20", "20일선"],
-    ["--sma200", "200일선"],
-    ["--soxl", "SOXL"],
-    ["--sgov", "SGOV / 비중 w"],
-    ["--met", "조건 충족"],
-  ]
+  $("#legend").innerHTML = legend
     .map(([c, t]) => `<span><i class="dot" style="background:var(${c})"></i>${t}</span>`)
     .join("");
   hover = null;
@@ -566,7 +557,11 @@ function drawPanel(p, a, b) {
     ctx.globalAlpha = 1;
   }
 
-  if (sp.strip) return drawStrip(p, ctx, a, b, X, iw, ih);
+  if (sp.strip) {
+    drawStrip(p, ctx, a, b, X, iw, ih);
+    if (sp.xAxis) drawXAxis(ctx, a, b, X, sp.h);
+    return;
+  }
 
   // y domain
   let lo = Infinity,
@@ -669,7 +664,7 @@ function drawPanel(p, a, b) {
     if (m.i < a || m.i > b) continue;
     const x = X(m.i),
       y = Y(sp.markerOn(m.i));
-    ctx.fillStyle = m.kind === "buy" ? col("--soxl") : col("--bad");
+    ctx.fillStyle = m.kind === "buy" ? col(sp.buyColor ?? "--soxl") : col("--bad");
     ctx.strokeStyle = col("--card");
     ctx.lineWidth = 1;
     ctx.beginPath();
@@ -703,7 +698,7 @@ function drawPanel(p, a, b) {
 function drawStrip(p, ctx, a, b, X, iw, ih) {
   const { sp, col } = p;
   const rows = sp.strip.rows;
-  const labels = ["RSI", "VIX", "NFCI", "3/3"];
+  const labels = sp.strip.labels;
   const rh = 11,
     gap = 2;
   const cw = Math.max(1, iw / (b - a + 1));
@@ -713,7 +708,7 @@ function drawStrip(p, ctx, a, b, X, iw, ih) {
     ctx.fillStyle = col("--grid");
     ctx.fillRect(PAD.l, y, iw, rh);
     ctx.fillStyle = col("--met");
-    ctx.globalAlpha = ri === 3 ? 1 : 0.55;
+    ctx.globalAlpha = ri === rows.length - 1 ? 1 : 0.55;
     for (let k = a; k <= b; k++) if (r[k]) ctx.fillRect(X(k) - cw / 2, y, Math.max(cw, 1.5), rh);
     ctx.globalAlpha = 1;
     ctx.fillStyle = col("--muted");
@@ -721,7 +716,7 @@ function drawStrip(p, ctx, a, b, X, iw, ih) {
     y += rh + gap;
   });
   y += 2;
-  const cm = { SOXL: col("--soxl"), SOXX: col("--soxx"), CASH: col("--sgov") };
+  const cm = Object.fromEntries(Object.entries(COLOR).map(([k, v]) => [k, col(v)]));
   for (let k = a; k <= b; k++) {
     ctx.fillStyle = cm[sp.strip.hold[k]];
     ctx.fillRect(X(k) - cw / 2, y, Math.max(cw, 1.5) + 0.5, rh);
@@ -827,11 +822,10 @@ const ACTION_LABEL = { BUY: "▲ SOXL 매수 신호", SELL: "▼ SOXL 매도 신
 function renderTip(k) {
   const el = $("#tip");
   if (k == null) {
-    const d = MODEL.days.at(-1);
-    el.innerHTML = tipHtml(d, false, true);
+    el.innerHTML = VIEWS[tab].tipHtml(MODEL.days.at(-1), false, true);
     return;
   }
-  el.innerHTML = tipHtml(MODEL.days[k], pinned, false);
+  el.innerHTML = VIEWS[tab].tipHtml(MODEL.days[k], pinned, false);
 }
 
 function tipHtml(d, pin, isLatest) {
@@ -857,19 +851,18 @@ function tipHtml(d, pin, isLatest) {
 
 // ---------- backtest ----------
 function renderBacktest() {
-  const st = MODEL.stats;
-  const first = MODEL.days[0].date,
-    last = MODEL.days.at(-1).date;
-  $("#btnote").textContent = `${first} ~ ${last} · 매매비용 편도 ${MODEL.opts.cost * 100}% · 신호는 종가, 체결은 다음 거래일 시가 · SGOV 상장(${MODEL.cash.sgovStart}) 이전은 BIL로 대체 · 원본 수치: 연 +53.8%, MDD −58.3%, 샤프 1.04, 33회·70%, 941배 (2011.1~2026.11)`;
+  const st = SOXX.stats;
+  const first = SOXX.days[0].date,
+    last = SOXX.days.at(-1).date;
+  $("#btnote").textContent = `${first} ~ ${last} · 매매비용 편도 ${SOXX.opts.cost * 100}% · 신호는 종가, 체결은 다음 거래일 시가 · SGOV 상장(${SOXX.cash.sgovStart}) 이전은 BIL로 대체 · 원본 수치: 연 +53.8%, MDD −58.3%, 샤프 1.04, 33회·70%, 941배 (2011.1~2026.11)`;
   const row = (name, s, extra = "") =>
     `<tr><td>${name}</td><td>${spct(s.cagr)}</td><td class="neg">${pct(s.mdd)}</td><td>${s.sharpe.toFixed(2)}</td><td>${mult(s.final)}</td><td>${extra}</td></tr>`;
   $("#stats").innerHTML = `<thead><tr><th></th><th>연평균</th><th>최대 낙폭</th><th>샤프</th><th>최종</th><th>거래 / 승률</th></tr></thead><tbody>
     ${row("<b>전략</b>", st.strategy, `${st.strategy.trades}회 · ${pct(st.strategy.winRate, 0)}`)}
     ${row("SOXL 보유", st.SOXL)}
     ${row("SOXX 보유", st.SOXX)}</tbody>`;
-  drawEquity();
-  const tr = MODEL.trades.slice().reverse();
-  $("#tradecount").textContent = `(${MODEL.trades.filter((t) => !t.open).length}회${MODEL.trades.some((t) => t.open) ? " + 보유 중 1" : ""})`;
+  const tr = SOXX.trades.slice().reverse();
+  $("#tradecount").textContent = `(${SOXX.trades.filter((t) => !t.open).length}회${SOXX.trades.some((t) => t.open) ? " + 보유 중 1" : ""})`;
   const why = { SELL: "20일선 매도", STOP: "손절" };
   $("#trades").innerHTML = `<thead><tr><th>신호일</th><th>진입일</th><th>진입가</th><th>청산일</th><th>청산가</th><th>사유</th><th>비중</th><th>수익률</th></tr></thead><tbody>${tr
     .map(
@@ -881,20 +874,23 @@ function renderBacktest() {
     .join("")}</tbody>`;
 }
 
-function drawEquity() {
+function equitySeries() {
+  return [
+    { name: "SOXX 보유", v: SOXX.bench.SOXX.slice(SOXX.s0), color: "--soxx", w: 1.2 },
+    { name: "SOXL 보유", v: SOXX.bench.SOXL.slice(SOXX.s0), color: "--soxl", w: 1.2 },
+    { name: "전략", v: SOXX.equity.slice(SOXX.s0), color: "--ink", w: 1.8 },
+  ];
+}
+
+// The strategy comes last in `series` so it is drawn on top; the legend lists it first.
+function drawEquity(series) {
   const wrap = $("#equity");
-  wrap.innerHTML = `<div class="panel"><div class="p-title">자산 곡선 (시작 = 1, 로그)</div><canvas class="base"></canvas></div><div class="legend"><span><i class="dot" style="background:var(--ink)"></i>전략</span><span><i class="dot" style="background:var(--soxl)"></i>SOXL 보유</span><span><i class="dot" style="background:var(--soxx)"></i>SOXX 보유</span></div>`;
+  wrap.innerHTML = `<div class="panel"><div class="p-title">자산 곡선 (시작 = 1, 로그)</div><canvas class="base"></canvas></div><div class="legend">${[...series]
+    .reverse()
+    .map((x) => `<span><i class="dot" style="background:var(${x.color})"></i>${x.name}</span>`)
+    .join("")}</div>`;
   const p = {
-    sp: {
-      h: 200,
-      log: true,
-      xAxis: true,
-      series: [
-        { v: MODEL.bench.SOXX.slice(MODEL.s0), color: "--soxx", w: 1.2 },
-        { v: MODEL.bench.SOXL.slice(MODEL.s0), color: "--soxl", w: 1.2 },
-        { v: MODEL.equity.slice(MODEL.s0), color: "--ink", w: 1.8 },
-      ],
-    },
+    sp: { h: 200, log: true, xAxis: true, series },
     div: wrap.querySelector(".panel"),
     base: wrap.querySelector("canvas"),
     ov: document.createElement("canvas"),
@@ -904,7 +900,7 @@ function drawEquity() {
   EQUITY_PANEL = p;
 }
 let EQUITY_PANEL = null;
-new ResizeObserver(() => EQUITY_PANEL && drawPanel(EQUITY_PANEL, 0, MODEL.days.length - 1)).observe(document.body);
+new ResizeObserver(() => EQUITY_PANEL && MODEL && drawPanel(EQUITY_PANEL, 0, MODEL.days.length - 1)).observe(document.body);
 
 // ---------- settings ----------
 function initSettingsForm() {
