@@ -1,0 +1,112 @@
+// 10_19 기출/연습 세트(10_19_prob.json)와, 예전 버전에서 저장된 오답을 현재 문제 형식으로 바꾼다.
+import { solve } from "./generate.js"
+import { gapForLevel } from "./kinds.js"
+import { formatNumber as fmt, fracExpr, relativeGap, valueOf } from "./number.js"
+
+const SET_SIZE = 10
+const split = (text, by) => text.split(by).map((s) => s.trim())
+
+const SOURCES = [
+  {
+    key: "부등호 비교 (A vs B)",
+    tag: "compare",
+    kind: "mixed",
+    fields: (text) => {
+      const [left, right] = split(text, "\\text{ vs }")
+      return { left, right }
+    },
+  },
+  {
+    key: "최댓값 선택 (A vs B vs C ...)",
+    tag: "max",
+    kind: "max",
+    fields: (text) => ({ items: split(text, "\\text{ vs }") }),
+  },
+  {
+    key: "증감 추이 (A → B → C ...)",
+    tag: "trend",
+    kind: "trend",
+    fields: (text) => ({ items: split(text, "\\rightarrow") }),
+  },
+]
+
+export function parseExam(raw) {
+  return SOURCES.flatMap(({ key, tag, kind, fields }) =>
+    raw[key].problems.map((item) => {
+      const problem = {
+        id: `prob1019-${tag}-${item.id}`,
+        subject: "calc",
+        kind,
+        level: null,
+        ...fields(item.problem),
+      }
+      return { ...problem, answer: solve(problem) }
+    }),
+  )
+}
+
+export const examSetCount = (problems) => Math.ceil(problems.length / SET_SIZE)
+export const examSet = (problems, n) => problems.slice((n - 1) * SET_SIZE, n * SET_SIZE)
+
+// 유형별 연습에 섞어도 되는가: 두 값의 차이가 레벨의 목표 차이와 2배 이내로 비슷한 문제
+export function nearLevel({ kind, left, right, items }, level) {
+  if (kind === "trend") return false
+  const [x, y] = left ? [valueOf(left), valueOf(right)] : items.map(valueOf).sort((a, b) => b - a)
+  const ratio = relativeGap(x, y) / gapForLevel(level)
+  return ratio >= 0.5 && ratio <= 2
+}
+
+// ---------- 예전 오답 기록 변환 ----------
+
+const slashToFrac = (text) => fracExpr(...text.split("/").map(Number))
+
+const LEGACY = {
+  division_comparison: ({ detail }) => {
+    const [[a, b], [c, d]] = [detail.left_expr, detail.right_expr].map((s) =>
+      s.split("/").map(Number),
+    )
+    return { kind: "frac", left: fracExpr(a, b), right: fracExpr(c, d), data: { a, b, c, d } }
+  },
+  multiplication_comparison: ({ detail }) => {
+    const [[a, b], [c, d]] = [detail.left_expr, detail.right_expr].map((s) =>
+      s.split("*").map(Number),
+    )
+    const expr = (x, y) => `${fmt(x)} \\times ${fmt(y, 1)}`
+    return { kind: "mul", left: expr(a, b), right: expr(c, d), data: { a, b, c, d } }
+  },
+  growth_matrix_comparison: ({ detail }) => {
+    const rows = detail.matrix
+    // 증가와 감소가 섞이면 "감소율" 비교로 바꿀 수 없으므로 부호가 있는 증가율로 비교한다.
+    const down = rows.every(([from, to]) => to < from)
+    const rate = ([from, to]) =>
+      down
+        ? `\\frac{${fmt(from)} - ${fmt(to)}}{${fmt(from)}}`
+        : `\\frac{${fmt(to)} - ${fmt(from)}}{${fmt(from)}}`
+    return { kind: "growth", left: rate(rows[0]), right: rate(rows[1]), data: { rows, down } }
+  },
+  fraction_ordering: ({ detail }) => ({ kind: "order", items: detail.fractions.map(slashToFrac) }),
+}
+
+const legacyTable = ({ detail }) => ({
+  kind: "table",
+  data: {
+    title: "",
+    rows: detail.row_labels,
+    cols: detail.headers,
+    grid: detail.grid,
+    blanks: detail.blanks.map((b) => [b.row_idx, b.col_idx]),
+  },
+})
+
+// 저장된 오답(problemData) → 현재 형식. 알 수 없는 형식이면 null.
+export function restoreProblem(stored, examProblems) {
+  if (!stored) return null
+  if (stored.kind) return stored
+  const exam = examProblems.find((p) => p.id === stored.id)
+  if (exam) return exam
+  const convert =
+    LEGACY[stored.type] ?? (stored.type?.includes("matrix_addition") ? legacyTable : null)
+  if (!convert) return null
+  const problem = { id: stored.id, subject: "calc", level: null, ...convert(stored) }
+  return { ...problem, answer: solve(problem) }
+}
