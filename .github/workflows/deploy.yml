@@ -6,7 +6,8 @@ on:
       - main
       - master
   workflow_dispatch:
-  # Pushes made with GITHUB_TOKEN don't trigger `push`, so redeploy after the data refresh
+  # Pushes made with GITHUB_TOKEN don't trigger `push`, so redeploy after the data refresh. Also when
+  # that run failed: the data may be fine and only a notification undelivered; otherwise main is unchanged.
   workflow_run:
     workflows: ["Update action data"]
     types: [completed]
@@ -22,7 +23,6 @@ concurrency:
 
 jobs:
   build:
-    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4

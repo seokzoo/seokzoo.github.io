@@ -1,12 +1,18 @@
 name: Update action data
 
 # Refreshes action/data/*.json (prices, NFCI, VIX tab) for the /action page after the US close.
-# A successful run triggers "Deploy Quartz site to GitHub Pages" via workflow_run.
+# Then sends trade signals as push notifications (action/sender), if that has been set up.
+# When it finishes, "Deploy Quartz site to GitHub Pages" runs via workflow_run.
 on:
   schedule:
     - cron: "30 22 * * 1-5" # 22:30 UTC = 17:30 EST / 18:30 EDT
     - cron: "30 1 * * 2-6" # retry window in case Yahoo lags
   workflow_dispatch:
+    inputs:
+      test_push:
+        description: "Only send a test notification"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -17,6 +23,7 @@ concurrency:
 
 jobs:
   update:
+    if: ${{ !inputs.test_push }}
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
@@ -31,7 +38,7 @@ jobs:
         with:
           node-version: 22
       - name: Engine tests
-        run: node --test action/engine.test.mjs action/vix-engine.test.mjs
+        run: node --test action/engine.test.mjs action/vix-engine.test.mjs action/signal.test.mjs
       - name: Commit if changed
         run: |
           if git diff --quiet -- action/data; then
@@ -43,3 +50,34 @@ jobs:
           git add action/data
           git commit -m "Update action data ($(jq -r .lastDate action/data/meta.json))"
           git push
+
+  # Runs even when the update failed: the day's last run then reports that there is no judgement.
+  # A failed delivery turns this job red, so GitHub's failure email covers an expired subscription.
+  push:
+    needs: update
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref_name }} # the commit the update job just pushed, not the one that started the run
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci --ignore-scripts --prefix action/sender
+      - run: node --test action/sender/plan.test.mjs
+      - name: Send notifications
+        env:
+          ACTION_VAPID_PRIVATE_KEY: ${{ secrets.ACTION_VAPID_PRIVATE_KEY }}
+          ACTION_PUSH_SUBSCRIPTIONS: ${{ secrets.ACTION_PUSH_SUBSCRIPTIONS }}
+          # --final on the second cron above
+          FLAGS: ${{ inputs.test_push && '--test' || github.event.schedule == '30 1 * * 2-6' && '--final' || '' }}
+        run: node action/sender/send.mjs $FLAGS
+      - name: Remember what was sent
+        if: ${{ !cancelled() }}
+        run: |
+          if git diff --quiet -- action/data/pushed.json; then exit 0; fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Record sent action signal" action/data/pushed.json
+          git push || { git pull --rebase && git push; }

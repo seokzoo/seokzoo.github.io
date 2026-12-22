@@ -1,7 +1,9 @@
 // Page shell (tabs, shared charts) and the SOXX tab. The VIX tab's content lives in vix-view.js.
 import { runStrategy, DEFAULTS, nextTradingDay } from "./engine.js";
+import { describeSoxx, orderStatus, missedSignal } from "./signal.js";
 import { $, NAME, COLOR, f1, f2, pct, spct, mult, kdate, esc, cssVar, staleBanner, showAction, svgBullet, svgSpark, gauge } from "./ui.js";
 import { vixView } from "./vix-view.js";
+import { initPush } from "./push.js";
 
 const LS_KEY = "fearSniper.settings.v1";
 
@@ -13,7 +15,7 @@ let USER = null; // SOXX replay with the user's real position (action card), or 
 let MODEL = null; // model replay of the tab on screen, read by the shared charts
 // What each tab puts into the shared page sections
 const VIEWS = {
-  soxx: { compute: computeSoxx, summary: () => describeAction(USER.days.at(-1)), renderBanners, renderAction, renderGauges, renderState, renderBacktest, renderSources, chartSpecs, tipHtml, equitySeries },
+  soxx: { compute: computeSoxx, summary: () => describeSoxx(USER.days.at(-1)), status: soxxStatus, renderBanners, renderAction, renderGauges, renderState, renderBacktest, renderSources, chartSpecs, tipHtml, equitySeries },
   vix: vixView,
 };
 const MODELS = { soxx: null, vix: null };
@@ -31,19 +33,51 @@ function loadSettings() {
 }
 
 // ---------- boot ----------
+const fetchMeta = () => fetch("data/meta.json", { cache: "no-store" }).then((r) => r.json());
+
+async function loadData(meta) {
+  const v = encodeURIComponent(meta.updatedAt || Date.now());
+  const get = (f) =>
+    fetch(`data/${f}?v=${v}`).then((r) => {
+      if (!r.ok) throw new Error(`${f} (${r.status})`);
+      return r.json();
+    });
+  // The VIX files are optional so that a problem there never takes the SOXX tab down
+  const optional = (f) => get(f).catch((e) => (console.error(e), null));
+  const [prices, nfci, vix, synth] = await Promise.all([get("prices.json"), get("nfci.json"), optional("vix.json"), optional("svix_synthetic.json")]);
+  return { prices, nfci, meta, vix, synth };
+}
+
+// An installed app can stay open for days: pick up new data when it comes back on screen, and keep
+// the "still valid?" line on the card current.
+async function refresh() {
+  try {
+    const meta = await fetchMeta();
+    if (meta.updatedAt === DATA.meta.updatedAt) return;
+    DATA = await loadData(meta);
+    compute();
+  } catch (e) {
+    console.error(e); // offline: the card still shows how old its judgement is
+  }
+}
+
+function tick() {
+  const el = $("#orderStatus");
+  if (document.hidden || !el || !MODEL) return;
+  const s = VIEWS[tab].status();
+  if (s.phase === el.dataset.phase) {
+    el.textContent = s.text;
+    if (s.phase !== "stale") return;
+    refresh(); // a newer close is due, so keep looking for it
+  } else {
+    VIEWS[tab].renderBanners();
+    VIEWS[tab].renderAction();
+  }
+}
+
 async function boot() {
   try {
-    const meta = await fetch("data/meta.json", { cache: "no-store" }).then((r) => r.json());
-    const v = encodeURIComponent(meta.updatedAt || Date.now());
-    const get = (f) =>
-      fetch(`data/${f}?v=${v}`).then((r) => {
-        if (!r.ok) throw new Error(`${f} (${r.status})`);
-        return r.json();
-      });
-    // The VIX files are optional so that a problem there never takes the SOXX tab down
-    const optional = (f) => get(f).catch((e) => (console.error(e), null));
-    const [prices, nfci, vix, synth] = await Promise.all([get("prices.json"), get("nfci.json"), optional("vix.json"), optional("svix_synthetic.json")]);
-    DATA = { prices, nfci, meta, vix, synth };
+    DATA = await loadData(await fetchMeta());
   } catch (e) {
     $("#action").innerHTML = `<p class="banner bad">데이터를 불러오지 못했습니다: ${esc(e.message)}</p>`;
     return;
@@ -57,6 +91,12 @@ async function boot() {
   initTabs();
   compute();
   new ResizeObserver(() => drawCharts()).observe($("#charts"));
+  setInterval(tick, 30_000);
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) return;
+    tick();
+    refresh();
+  });
   matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => renderAll());
 }
 
@@ -153,33 +193,6 @@ function renderBanners() {
 }
 
 // ---------- action card ----------
-function describeAction(day) {
-  const a = day.action;
-  const st = day.state;
-  switch (a.type) {
-    case "BUY":
-      return {
-        cls: "t-buy",
-        kind: "▲ 매수",
-        title: `SOXL 매수 (비중 ${Math.round(a.w * 100)}%, 나머지 SGOV)`,
-        sub: a.from && a.from !== "CASH" ? `보유 중인 ${NAME[a.from]} 전량 매도 후 매수` : "",
-        alloc: { SOXL: a.w, CASH: 1 - a.w },
-      };
-    case "SELL":
-      return { cls: "t-sell", kind: "▼ 매도", title: `SOXL 전량 매도 → ${NAME[a.to]}`, alloc: { [a.to]: 1 } };
-    case "STOP":
-      return { cls: "t-stop", kind: "✕ 손절", title: `손절: SOXL 전량 매도 → ${NAME[a.to]}`, sub: `이후 ${st.cooldown}거래일 동안 매수 신호 무시`, alloc: { [a.to]: 1 } };
-    case "SWITCH":
-      return { cls: "t-switch", kind: "⇄ 교체", title: `대기 자산 교체: ${NAME[a.from]} → ${NAME[a.to]}`, alloc: { [a.to]: 1 } };
-    case "HOLD_SOXL": {
-      const w = st.entry?.weight;
-      return { cls: "t-hold", kind: "● 유지", title: w ? `유지: SOXL ${Math.round(w * 100)}% + SGOV` : "유지: SOXL", alloc: w ? { SOXL: w, CASH: 1 - w } : null };
-    }
-    default:
-      return { cls: "t-hold", kind: "● 유지", title: `유지: ${NAME[a.asset]}`, alloc: { [a.asset]: 1 } };
-  }
-}
-
 // With a manual "holding SOXL" position, an exit the rules already called for is still owed.
 function overdueExit() {
   if (settings.pos !== "soxl" || !settings.entryDate) return null;
@@ -188,9 +201,15 @@ function overdueExit() {
   return USER.days.findLast((d) => d.date >= settings.entryDate && (d.action.type === "SELL" || d.action.type === "STOP")) ?? null;
 }
 
+function soxxStatus() {
+  const day = USER.days.at(-1);
+  const s = orderStatus(day.date, day.action);
+  return overdueExit() && s.phase !== "stale" ? { ...s, tone: "bad", text: "지난 신호 · 바로 매도" } : s;
+}
+
 function renderAction() {
   const day = USER.days.at(-1);
-  let d = describeAction(day);
+  let d = describeSoxx(day);
   const od = overdueExit();
   if (od) {
     const to = day.state.idleAsset;
@@ -202,7 +221,8 @@ function renderAction() {
       alloc: { [to]: 1 },
     };
   }
-  showAction(day.date, d, od ? od.action.reason : day.action.reason);
+  const missed = settings.pos === "soxl" || day.action.type === "BUY" ? null : missedSignal("soxx", SOXX.days, settings.pos);
+  showAction(day.date, d, od ? od.action.reason : day.action.reason, soxxStatus(), missed);
 }
 
 // ---------- gauges ----------
@@ -346,7 +366,7 @@ function renderState() {
     o = USER.opts;
   const items = [];
   const od = overdueExit();
-  const hold = od ? { [S.idleAsset]: 1 } : describeAction(day).alloc;
+  const hold = od ? { [S.idleAsset]: 1 } : describeSoxx(day).alloc;
   const fmtAlloc = (a) => (a ? Object.entries(a).filter(([, w]) => w > 0).map(([k, w]) => `${NAME[k]} ${Math.round(w * 100)}%`).join(" + ") : "SOXL (비중 미입력)");
   items.push(["다음 시가 이후 보유", fmtAlloc(hold)]);
   if (settings.pos === "model") items.push(["오늘까지 보유", fmtAlloc(day.holding)]);
@@ -946,4 +966,5 @@ function renderSources() {
   $("#sources").innerHTML = `데이터: 가격 Yahoo Finance(수정주가), NFCI ${m.sources?.nfci?.includes("chicagofed") ? "시카고 연준" : "FRED"} · 갱신 ${m.updatedAt?.replace("T", " ").replace("Z", " UTC")} · 기본 파라미터: RSI ≤ ${DEFAULTS.rsiMax}, VIX ≥ ${DEFAULTS.vixMin}, NFCI ≤ ${DEFAULTS.nfciMax}, 손절 −30%, 쿨다운 ${DEFAULTS.cooldownDays}거래일`;
 }
 
+initPush();
 boot();

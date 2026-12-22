@@ -21,6 +21,9 @@ export const cssVar = (n) => getComputedStyle(document.documentElement).getPrope
 export function staleBanner(last) {
   const expected = lastCompletedSession(new Date());
   const lag = tradingDaysBetween(last, expected);
+  // Opened from a notification that arrived before the page with its data was deployed
+  const pushed = new URLSearchParams(location.search).get("d");
+  if (pushed > last && pushed <= expected) return `<div class="banner info">방금 받은 알림의 데이터를 배포하는 중입니다. 1~2분 안에 자동으로 바뀝니다.</div>`;
   if (lag >= 2)
     return `<div class="banner bad">⚠ 데이터가 오래되었습니다: 마지막 종가 ${kdate(last)}, 이후 ${lag}거래일이 반영되지 않았습니다. 아래 액션은 최신 시장을 반영하지 않습니다.</div>`;
   if (lag === 1) return `<div class="banner info">최근 거래일(${kdate(expected)}) 종가가 아직 반영되지 않았습니다. 데이터는 매일 미국 장 마감 후 자동 갱신됩니다.</div>`;
@@ -28,17 +31,20 @@ export function staleBanner(last) {
 }
 
 // ---------- action card ----------
-// d: { cls, kind, title, sub?, alloc? }
-export function showAction(date, d, reason) {
+// d: { cls, kind, title, sub?, alloc? }, status: orderStatus(), missed: missedSignal() or null
+export function showAction(date, d, reason, status, missed) {
   const el = $("#action");
   el.className = `card action-card ${d.cls}`;
+  const exec = kdate(nextTradingDay(date));
+  const next = d.cls === "t-hold" ? `다음 판정 <b>${exec} 종가 후</b>` : `체결 <b>${exec} 시가 ${status.open}</b>`;
   el.innerHTML = `
-    <div class="when"><span>기준 <b>${kdate(date)} 종가</b></span><span>체결 예정 <b>${kdate(nextTradingDay(date))} 시가</b></span></div>
-    <span class="kind">${d.kind}</span>
+    <div class="when"><span>기준 <b>${kdate(date)} 종가</b></span><span>${next}</span></div>
+    <div class="chips"><span class="kind">${d.kind}</span><span id="orderStatus" class="status ${status.tone}" data-phase="${status.phase}" aria-live="off">${esc(status.text)}</span></div>
     <div class="title">${esc(d.title)}</div>
     ${d.sub ? `<p class="reason"><b>${esc(d.sub)}</b></p>` : ""}
     <p class="reason muted">사유: ${esc(reason)}</p>
-    ${d.alloc ? allocBar(d.alloc) : ""}`;
+    ${d.alloc ? allocBar(d.alloc) : ""}
+    ${missed ? `<div class="missed"><b>${esc(missed.title)}</b> <span class="status ${missed.tone}">${esc(missed.badge)}</span><p>${esc(missed.text)}</p></div>` : ""}`;
 }
 
 export function allocBar(alloc) {

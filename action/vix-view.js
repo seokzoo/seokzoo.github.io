@@ -1,5 +1,6 @@
 // VIX tab: SVIX / SGOV switching. Fills the same page sections as the SOXX tab.
 import { runVixStrategy, periodStats, VIX_DEFAULTS, NO_AUX } from "./vix-engine.js";
+import { describeVix, vixReason, orderStatus, missedSignal } from "./signal.js";
 import { $, NAME, f1, f2, pct, spct, signed, mult, kdate, esc, staleBanner, showAction, svgBullet, svgSpark, gauge } from "./ui.js";
 
 const LS_KEY = "vixAction.settings.v1";
@@ -31,39 +32,6 @@ function compute(data) {
 const today = () => USER.days.at(-1);
 const signedPt = (x) => signed(x, 1);
 
-// ---------- action ----------
-function describe(day) {
-  switch (day.action.type) {
-    case "BUY":
-      return { cls: "t-buy t-svix", kind: "▲ 매수", title: "SVIX 매수 (비중 100%)", sub: "보유 중인 SGOV 전량 매도 후 매수", alloc: { SVIX: 1 } };
-    case "SELL":
-      return { cls: "t-sell", kind: "▼ 매도", title: "SVIX 전량 매도 → SGOV", alloc: { CASH: 1 } };
-    case "HOLD_SVIX":
-      return { cls: "t-hold", kind: "● 유지", title: "유지: SVIX", alloc: { SVIX: 1 } };
-    default:
-      return { cls: "t-hold", kind: "● 유지", title: "유지: SGOV", alloc: { CASH: 1 } };
-  }
-}
-
-function reason(day) {
-  const { ind: I, cond: C, action: a } = day;
-  const o = USER.opts;
-  if (a.missing) return "VIX 또는 VIX3M 종가가 비어 있어 판정을 보류하고 기존 보유를 유지합니다";
-  if (a.type === "BUY")
-    return `${I.vix > o.vixEnter ? `VIX ${f1(I.vix)} > ${o.vixEnter}` : `SPY 50일선 대비 ${spct(I.gap)} < ${spct(o.dipMax, 0)}`}, VIX/VIX3M ${f2(I.ratio)} < ${o.ratioMax}, VIX − 실현변동성 ${signedPt(I.prem)} > ${signedPt(o.premMin)}, SPY 30일 ${spct(I.heat)} < ${spct(o.heatMax, 0)}`;
-  if (a.type === "SELL") {
-    const t = {
-      LEVEL: `VIX ${f1(I.vix)} ≤ ${o.vixExit}`,
-      RATIO: `VIX/VIX3M ${f2(I.ratio)} ≥ ${o.ratioMax}`,
-      PREM: `VIX − 실현변동성 ${signedPt(I.prem)} ≤ ${signedPt(o.premMin)}`,
-      HEAT: `SPY 30일 ${spct(I.heat)} ≥ ${spct(o.heatMax, 0)}`,
-    };
-    return a.why.map((k) => t[k]).join(", ");
-  }
-  if (a.type === "HOLD_SVIX") return C.dip ? "보유 조건 4/4 유지 (SPY 눌림 구간이라 VIX 수준 면제)" : `보유 조건 4/4 유지 (VIX > ${o.vixExit})`;
-  return `매수 조건 ${C.count}/4 충족`;
-}
-
 function renderBanners() {
   const last = DATA.vix.dates.at(-1);
   const out = [staleBanner(last)];
@@ -72,9 +40,13 @@ function renderBanners() {
   $("#banners").innerHTML = out.join("");
 }
 
+// ---------- action ----------
+const status = () => orderStatus(today().date, today().action);
+
 function renderAction() {
   const day = today();
-  showAction(day.date, describe(day), reason(day));
+  const missed = settings.pos === "svix" || day.action.missing ? null : missedSignal("vix", MODEL.days, settings.pos);
+  showAction(day.date, describeVix(day), vixReason(day, USER.opts), status(), day.action.type === "BUY" ? null : missed);
 }
 
 // ---------- gauges ----------
@@ -168,7 +140,7 @@ function renderState() {
   const day = today();
   const S = day.state;
   const alloc = (a) => Object.keys(a).map((k) => `${NAME[k]} 100%`).join("");
-  const items = [["다음 시가 이후 보유", alloc(describe(day).alloc)]];
+  const items = [["다음 시가 이후 보유", alloc(describeVix(day).alloc)]];
   if (settings.pos === "model") items.push(["오늘까지 보유", alloc(day.holding)]);
   items.push(["SVIX 종가", f2(day.ind.svix)]);
   if (S.held === "SVIX" && S.entry) {
@@ -348,4 +320,4 @@ function initSettings(onChange) {
   sync();
 }
 
-export const vixView = { compute, summary: () => describe(today()), renderBanners, renderAction, renderGauges, renderState, renderBacktest, renderSources, chartSpecs, tipHtml, equitySeries, initSettings };
+export const vixView = { compute, summary: () => describeVix(today()), status, renderBanners, renderAction, renderGauges, renderState, renderBacktest, renderSources, chartSpecs, tipHtml, equitySeries, initSettings };

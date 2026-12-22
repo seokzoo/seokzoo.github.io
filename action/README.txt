@@ -14,16 +14,22 @@ Files
   vix-view.js                     the VIX tab
   ui.js                           formatting and gauge helpers shared by both tabs
   engine.js, vix-engine.js        strategy engines (pure ES modules, shared by the UI and tests)
-  *.test.mjs                      node --test action/engine.test.mjs action/vix-engine.test.mjs
+  signal.js                       wording of an action, and whether it still stands right now; shared
+                                  by the page and the push sender
+  push.js, push-key.js, sw.js     notification card, public signing key, service worker (no caching)
+  manifest.json, icons/           home-screen app
+  sender/                         push sender run by GitHub Actions (setup.mjs, plan.mjs, send.mjs)
+  *.test.mjs                      node --test action/*.test.mjs action/sender/plan.test.mjs
   scripts/fetch_data.py           writes data/prices.json, nfci.json, vix.json, meta.json
   scripts/build_svix_history.py   one-off: writes data/svix_synthetic.json (not run daily)
-  data/                           committed JSON the page reads (no API keys anywhere)
+  data/                           committed JSON the page reads (no API keys anywhere);
+                                  pushed.json = last signal sent per tab
 
 Data pipeline
 -------------
   .github/workflows/update-action-data.yml runs on weekdays after the US close (and on demand),
-  fetches data, runs the engine tests and commits action/data if it changed. A successful run
-  triggers the existing Pages deploy workflow through workflow_run.
+  fetches data, runs the engine tests and commits action/data if it changed. Its push job then sends
+  notifications, and the end of the run triggers the Pages deploy workflow through workflow_run.
 
   Prices: yfinance, auto_adjust=True (open and close adjusted by the same factor), aligned on
   the SOXX calendar. NFCI: the Chicago Fed data API
@@ -33,6 +39,52 @@ Data pipeline
   Cboe's CSV. If this part fails, the old vix.json stays and the SOXX tab still updates.
 
   Local refresh:  python3 action/scripts/fetch_data.py   (needs yfinance, pandas)
+
+Is the action still valid? (signal.js)
+--------------------------------------
+  An action is judged on day D's close and filled at the next open (23:30 in Korea, 22:30 in summer).
+    before that open          valid, with a countdown
+    after it, same session    a missed buy or swap can still be done that day; a missed exit at once
+    newer close, no data yet  out of date, wait for the update
+  The page re-checks this every 30 s and looks for new data whenever it comes back on screen.
+
+  Someone who missed the model's last trade also sees what to do about it:
+    SOXX buy    fine up to 3 sessions late, "late" from the 4th (SOXX_LATE_MAX)
+    VIX buy     fine while all four buy conditions still hold, otherwise "late"
+    exit, swap  do it now; shown for 5 sessions
+
+  CAGR / max drawdown / Sharpe when every fill of one kind is late (2011-01 .. 2026-12-21):
+                             SOXX tab                VIX tab
+    on time                  51.0% / -57% / 1.02     49.1% / -32% / 1.43
+    buy at that day's close  48.9% / -56% / 1.00     40.8% / -34% / 1.33
+    buy 1 session late       47.1% / -56% / 0.98     38.6% / -33% / 1.33
+    buy 3 sessions late      43.9% / -61% / 0.96     19.1% / -30% / 0.88
+    buy 4 sessions late      36.3% / -60% / 0.88     17.1% / -27% / 0.85
+    buy 5 sessions late      30.7% / -61% / 0.80     13.5% / -36% / 0.74
+    exit 1 session late      51.3% / -61% / 1.01     36.8% / -50% / 1.06
+  VIX buys 1 session late, by whether 4/4 still held: +6.6% a trade, 80% won (n=83); otherwise
+  +2.7%, 71% won (n=21). The SOXX cut-off rests on 33 trades, so read it as a rough guide.
+
+Notifications
+-------------
+  Web Push, sent by the workflow's push job right after a data refresh, only when there is something
+  to do: buy, sell, stop and SOXX/SGOV swaps, on the model's position (a position entered in the page
+  settings stays in that browser). About 28 a year. Also sent:
+    a correction   when a revised close cancels a signal already sent
+    a late notice  when an earlier signal could not be sent (looks back 5 sessions)
+    "판정 없음"    after the day's last scheduled run, if that day's close never arrived
+  A failed delivery turns the push job red; the signal is tried again on the next run.
+  The Actions log is public, so send.mjs never prints a subscription.
+
+  Setup
+    1. node action/sender/setup.mjs            creates the key; private half -> ACTION_VAPID_PRIVATE_KEY
+    2. commit and push action/push-key.js
+    3. on the phone: open /action/ (iPhone, iOS 16.4+: share -> add to home screen, open it from there),
+       "알림 켜기", then copy the subscription
+    4. put it in the secret ACTION_PUSH_SUBSCRIPTIONS (several devices: paste one after another)
+         pbpaste | gh secret set ACTION_PUSH_SUBSCRIPTIONS -R seokzoo/seokzoo.github.io
+    5. gh workflow run update-action-data.yml -R seokzoo/seokzoo.github.io -f test_push=true
+  When a subscription expires, repeat 3-4 on that device.
 
 SOXX tab: rule interpretation (engine.js DEFAULTS)
 --------------------------------------------------
