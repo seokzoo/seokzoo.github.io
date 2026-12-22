@@ -1,554 +1,540 @@
-// 행정학 복습 — UI. Data: data/tree.json (knowledge tree), data/cards.json (authored cards).
-// Review state lives in localStorage ("pubadm.v1"); Settings has export/import for backups.
-import { Rating, State, createCard, schedule, preview, retrievability, formatInterval } from "./fsrs.js";
-import {
-  buildDeck, pathOf, matchKeywords, suggestFromRatio, suggestOx, suggestLocate, nextCard, studyDay, TYPE_LABEL, AUTHORED,
-} from "./deck.js";
+import { TYPES, AGAIN, GOOD, EASY, dayOf, dayOfDate, chosung, judge, grade, plan, streak, daysText } from "./core.js";
+import { md, esc, inline } from "./md.js";
 
-const KEY = "pubadm.v1";
-const ALL_TYPES = ["recall", "essay", "ox", "outline", "locate"];
-const DEFAULT_SETTINGS = { retention: 0.9, newPerDay: 20, maxIvl: 365, types: ALL_TYPES, excludedUnits: [], pathBefore: true };
-const RATING_LABEL = { 1: "다시", 2: "어려움", 3: "알맞음", 4: "쉬움" };
+const KEY = "pubadm.fsrs.v2"; // 학습 기록은 이 브라우저의 localStorage에만 저장된다
+const TYPE_NAME = { ox: "OX", short: "주관식", essay: "서술형", real: "실전형" };
+const GRADES = [[AGAIN, "어려움", "again"], [GOOD, "익숙함", "good"], [EASY, "쉬움", "easy"]];
+const UNITS = ["01", "02", "03", "04", "05", "06", "07", "08", "09", "10"];
+const DEFAULTS = { newPerDay: 30, retention: 0.9, order: "star", exam: "", types: TYPES, units: UNITS };
+const STABLE = 21; // 안정성이 21일을 넘으면 '정착'으로 센다
 
-const $app = document.getElementById("app");
-let tree;
-let deck;
-let store;
-const view = { current: null, undo: null, scope: null, openTree: new Set() };
+const $ = (sel, el = document) => el.querySelector(sel);
+const app = $("#app");
+const help = $("#help");
 
-// ---- storage --------------------------------------------------------------------------------------
-function freshStore() {
-  return { v: 1, cards: {}, log: [], settings: { ...DEFAULT_SETTINGS }, day: { date: "", newDone: 0, buried: [] } };
-}
-function loadStore() {
+let units = [], cards = [], exams = {};
+let store = load();
+let cur = null; // 지금 풀고 있는 문항
+let undoStack = [];
+let ticker = 0;
+const drafts = new Map();
+
+/* ---------- 저장 ---------- */
+function load() {
+  let s = null;
   try {
-    const s = JSON.parse(localStorage.getItem(KEY));
-    if (s?.v === 1) return { ...freshStore(), ...s, settings: { ...DEFAULT_SETTINGS, ...s.settings } };
+    s = JSON.parse(localStorage.getItem(KEY));
   } catch {}
-  return freshStore();
+  return { v: 2, cards: s?.cards || {}, log: s?.log || [], backupAt: s?.backupAt || 0, bonus: s?.bonus, cfg: { ...DEFAULTS, ...s?.cfg } };
 }
 function save() {
-  localStorage.setItem(KEY, JSON.stringify(store));
-}
-function today() {
-  const d = studyDay(Date.now());
-  if (store.day.date !== d) store.day = { date: d, newDone: 0, buried: [] };
-  return store.day;
-}
-const fsrsOpts = () => ({ retention: store.settings.retention, maxIvl: store.settings.maxIvl });
-const units = () => deck.nodes.get(deck.root).children.map((id) => deck.nodes.get(id));
-
-function queueOpts(scope) {
-  const s = store.settings;
-  const day = today();
-  return {
-    scope,
-    types: new Set(s.types),
-    units: new Set(units().filter((u) => !s.excludedUnits.includes(u.id)).map((u) => u.id)),
-    newLeft: s.newPerDay - day.newDone,
-    buried: new Set(day.buried),
-  };
-}
-
-// ---- helpers --------------------------------------------------------------------------------------
-const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
-const rich = (s) => esc(s).replace(/\*\*([\s\S]+?)\*\*/g, "<strong>$1</strong>").replace(/\n/g, "<br>");
-const pct = (x) => `${Math.round(x * 100)}%`;
-const nodeName = (n) => (n.level === 1 ? `${n.no}. ${n.title}` : n.title);
-/** The node's full first line when it says more than its title (e.g. "가외성: 여분의 …"). */
-function extraText(n) {
-  if (!n.text) return "";
-  const plain = n.text.replace(/\*\*/g, "").trim();
-  const rest = plain.replace(n.title.replace("…", ""), "").replace(/^[\s\d.()\-*⭐:]+/u, "").trim();
-  return rest.length > 2 ? n.text : "";
-}
-
-function crumbs(path, { link = true, upTo = Infinity } = {}) {
-  return path
-    .filter((n) => n.level <= upTo)
-    .map((n) => (link ? `<a href="#/node/${n.id}">${esc(nodeName(n))}</a>` : `<span>${esc(nodeName(n))}</span>`))
-    .join('<span class="sep">›</span>');
-}
-
-function bodyHtml(items) {
-  return items
-    .map((it) => {
-      const pad = `style="--d:${it.d}"`;
-      if (it.table) {
-        const rows = it.table.map((r, i) => `<tr>${r.map((c) => (i === 0 ? `<th>${rich(c)}</th>` : `<td>${rich(c)}</td>`)).join("")}</tr>`).join("");
-        return `<div class="b-table" ${pad}><table>${rows}</table></div>`;
-      }
-      if (it.img) {
-        const img = typeof it.img === "string" ? `<img loading="lazy" referrerpolicy="no-referrer" src="${esc(it.img)}" alt="노트 이미지">` : "";
-        return `<figure class="b-img" ${pad}>${img}${it.t ? `<figcaption>${rich(it.t)}</figcaption>` : ""}</figure>`;
-      }
-      return `<p class="b-line${it.q ? " quote" : ""}" ${pad}>${rich(it.t)}</p>`;
-    })
-    .join("");
-}
-
-/** Per-node aggregates over the subtree: card counts, seen, due, mean retrievability. */
-function aggregates() {
-  const now = Date.now();
-  const agg = new Map();
-  const get = (id) => agg.get(id) ?? agg.set(id, { total: 0, authored: 0, seen: 0, due: 0, rSum: 0 }).get(id);
-  for (const c of deck.cards) {
-    const st = store.cards[c.id];
-    const seen = st && st.state !== State.New;
-    const r = seen ? retrievability(st, now) : 0;
-    const due = seen && st.due <= now;
-    for (let n = deck.nodes.get(c.node); n; n = deck.nodes.get(n.parent)) {
-      const a = get(n.id);
-      a.total++;
-      if (c.type === "recall" || c.type === "ox" || c.type === "essay") a.authored++;
-      if (seen) {
-        a.seen++;
-        a.rSum += r;
-      }
-      if (due) a.due++;
-    }
+  try {
+    localStorage.setItem(KEY, JSON.stringify(store));
+  } catch (e) {
+    alert("학습 기록을 저장하지 못했습니다. 브라우저 저장 공간이나 사생활 보호 모드를 확인해 주세요.\n" + e.message);
   }
-  return agg;
 }
-const meanR = (a) => (a && a.seen ? a.rSum / a.seen : null);
-function rClass(r) {
-  if (r == null) return "r-none";
-  if (r >= 0.9) return "r-hi";
-  if (r >= 0.75) return "r-mid";
-  return "r-lo";
-}
+addEventListener("storage", (e) => {
+  if (e.key !== KEY) return;
+  store = load();
+  undoStack = [];
+  if (!cur) route();
+});
 
-// ---- views ----------------------------------------------------------------------------------------
-function renderHome() {
-  const { counts } = nextCard(deck, store.cards, Date.now(), queueOpts(null));
-  const agg = aggregates();
-  const unitRows = units()
-    .map((u) => {
-      const a = agg.get(u.id) ?? { total: 0, seen: 0, authored: 0 };
-      const r = meanR(a);
-      return `<li class="unit">
-        <a class="u-title" href="#/node/${u.id}">${esc(nodeName(u))}${u.supplementary ? ' <span class="tag">보조</span>' : ""}</a>
-        <div class="u-meta">
-          <span>카드 ${a.total}장${a.authored ? ` · 서술/OX ${a.authored}` : ' · <em>목차·위치 카드만</em>'}</span>
-          <span>학습 ${a.seen}/${a.total}</span>
-          <span class="dot ${rClass(r)}"></span><span>${r == null ? "기억률 –" : `기억률 ${pct(r)}`}</span>
-        </div>
-        <div class="bar"><i style="width:${a.total ? (a.seen / a.total) * 100 : 0}%"></i></div>
-        <a class="u-study" href="#/study/${u.id}">이 단원 학습</a>
-      </li>`;
-    })
-    .join("");
-  $app.innerHTML = `
-    <section class="today">
-      <div class="stat"><b>${counts.review}</b><span>복습</span></div>
-      <div class="stat"><b>${counts.learning}</b><span>학습 중</span></div>
-      <div class="stat"><b>${counts.fresh}</b><span>새 카드</span></div>
-      <a class="btn primary big" href="#/study">학습 시작</a>
-    </section>
-    <h2>단원</h2>
-    <ul class="units">${unitRows}</ul>
-    <p class="foot">원문: <a href="${esc(tree.source)}" target="_blank" rel="noopener">행정학 단권화 (Notion)</a> · 동기화 ${new Date(tree.fetchedAt).toLocaleDateString("ko-KR")}</p>`;
-}
-
-function renderTree() {
-  const agg = aggregates();
-  const q = (view.treeQuery ?? "").trim();
-  let inner;
-  if (q) {
-    const hits = [];
-    for (const n of deck.nodes.values()) {
-      if (n.level === 0) continue;
-      const hay = `${n.title}\n${n.text ?? ""}\n${n.body.map((b) => b.t ?? "").join("\n")}`;
-      if (hay.includes(q)) hits.push(n);
-      if (hits.length >= 200) break;
-    }
-    inner = hits.length
-      ? `<ul class="hits">${hits.map((n) => `<li><a href="#/node/${n.id}">${esc(n.label)} ${esc(n.title)}</a><div class="crumbs small">${crumbs(pathOf(deck, n.id).slice(0, -1), { link: false })}</div></li>`).join("")}</ul>`
-      : `<p class="empty">“${esc(q)}”가 들어간 항목이 없습니다.</p>`;
-  } else {
-    const row = (id) => {
-      const n = deck.nodes.get(id);
-      const a = agg.get(id);
-      const r = meanR(a);
-      const head = `<span class="dot ${rClass(r)}" title="${r == null ? "아직 학습 전" : `평균 기억률 ${pct(r)}`}"></span><span class="lbl">${esc(n.label)}</span> <a href="#/node/${id}">${esc(n.title)}</a>${a?.due ? `<span class="due">${a.due}</span>` : ""}`;
-      if (!n.children.length) return `<li class="leaf">${head}</li>`;
-      const open = view.openTree.has(id) ? " open" : "";
-      return `<li><details data-id="${id}"${open}><summary>${head}</summary><ul>${n.children.map(row).join("")}</ul></details></li>`;
-    };
-    inner = `<ul class="tree">${deck.nodes.get(deck.root).children.map(row).join("")}</ul>`;
+/* ---------- 집계 ---------- */
+const active = () => cards.filter((c) => store.cfg.units.includes(c.unit) && store.cfg.types.includes(c.t));
+function todayStats() {
+  const today = dayOf(Date.now());
+  const seen = new Set();
+  let done = 0, fresh = 0;
+  for (const [id, ts] of store.log) {
+    const first = !seen.has(id);
+    seen.add(id);
+    if (dayOf(ts) !== today) continue;
+    done++;
+    if (first) fresh++;
   }
-  $app.innerHTML = `
-    <div class="tree-head">
-      <input type="search" id="tq" placeholder="개념·학자·사례 검색 (예: 가외성, Rawls)" value="${esc(q)}">
-      <div class="legend"><span class="dot r-hi"></span>90%+ <span class="dot r-mid"></span>75–90% <span class="dot r-lo"></span>75% 미만 <span class="dot r-none"></span>미학습</div>
-      <div class="tree-tools"><button class="btn" data-expand="2">장까지 펼치기</button><button class="btn" data-expand="3">절까지</button><button class="btn" data-expand="0">모두 접기</button></div>
-    </div>
-    ${inner}`;
-  const input = document.getElementById("tq");
-  input.addEventListener("input", () => {
-    view.treeQuery = input.value;
-    clearTimeout(view.tqTimer);
-    view.tqTimer = setTimeout(() => {
-      renderTree();
-      const i = document.getElementById("tq");
-      i.focus();
-      i.setSelectionRange(i.value.length, i.value.length);
-    }, 200);
+  return { today, done, fresh };
+}
+function currentPlan() {
+  const { today, fresh } = todayStats();
+  const bonus = store.bonus?.day === today ? store.bonus.n : 0; // '더 보기'로 오늘만 늘린 몫
+  return plan(active(), store.cards, Date.now(), store.cfg.newPerDay + bonus - fresh, store.cfg.order);
+}
+
+/* ---------- 화면 전환 ---------- */
+const routes = { "": home, study, exams: examPage, cards: cardPage, settings };
+function route() {
+  clearInterval(ticker);
+  cur = null;
+  const [name = "", arg] = location.hash.replace(/^#\/?/, "").split("/");
+  document.body.dataset.page = name || "home";
+  document.querySelectorAll(".site nav a").forEach((a) => {
+    const target = a.getAttribute("href").replace(/^#\/?/, "");
+    if (target === (name === "study" ? "" : name)) a.setAttribute("aria-current", "page");
+    else a.removeAttribute("aria-current");
   });
-  $app.querySelectorAll("details").forEach((d) =>
-    d.addEventListener("toggle", () => (d.open ? view.openTree.add(d.dataset.id) : view.openTree.delete(d.dataset.id))),
-  );
-  $app.querySelectorAll("[data-expand]").forEach((b) =>
-    b.addEventListener("click", () => {
-      const lvl = Number(b.dataset.expand);
-      view.openTree = new Set([...deck.nodes.values()].filter((n) => n.level >= 1 && n.level < lvl && n.children.length).map((n) => n.id));
-      renderTree();
-    }),
-  );
+  (routes[name] || home)(arg);
+  scrollTo(0, 0);
+}
+addEventListener("hashchange", route);
+
+/* ---------- 홈 ---------- */
+function home() {
+  const { counts } = currentPlan();
+  const { today, done, fresh } = todayStats();
+  const days = new Set(store.log.map((l) => dayOf(l[1])));
+  const total = counts.again + counts.due + counts.fresh;
+  const tomorrow = active().filter((c) => store.cards[c.id] && !store.cards[c.id].at && store.cards[c.id].due === today + 1).length;
+  const left = store.cfg.exam ? dayOfDate(store.cfg.exam) - today : null;
+  const run = streak(days, today);
+  const stale = store.log.length >= 50 && Date.now() - store.backupAt > 14 * 86400000;
+  const button = total ? `<button class="btn primary big" data-act="start">${done ? "이어서 학습" : "학습 시작"} <kbd>Enter</kbd></button>` : "";
+  const empty = !active().length
+    ? `<p class="note">선택한 단원과 유형에 해당하는 문항이 없습니다. 아래에서 하나 이상 골라 주세요.</p>`
+    : total ? "" : `<p class="note"><strong>오늘 할 일을 마쳤습니다.</strong> 내일 복습할 문항은 ${tomorrow}개입니다.</p>${active().some((c) => !store.cards[c.id]) ? `<button class="btn" data-act="more">새 문항 10개 더 보기</button>` : ""}`;
+
+  app.innerHTML = `
+  <div class="home">
+    <section class="today" aria-labelledby="today-title">
+      <h1 id="today-title">오늘</h1>
+      <dl class="counts">
+        <div><dt>복습</dt><dd>${counts.due + counts.again}</dd></div>
+        <div><dt>새 문항</dt><dd>${counts.fresh}</dd></div>
+      </dl>
+      ${button}${empty}
+      <ul class="facts">
+        ${left !== null && left >= 0 ? `<li>시험까지 <strong>${left ? `D-${left}` : "D-DAY"}</strong></li>` : ""}
+        <li>오늘 <strong>${done}회</strong> 풀이, 새 문항 <strong>${fresh}개</strong></li>
+        ${run ? `<li><strong>${run}일</strong> 연속 학습 중</li>` : ""}
+        ${total && tomorrow ? `<li>내일 예정된 복습 ${tomorrow}개</li>` : ""}
+      </ul>
+      ${stale ? `<p class="note">기록은 이 브라우저에만 있습니다. ${store.backupAt ? "마지막 백업 후 2주가 지났습니다." : "아직 백업한 적이 없습니다."} <button class="link" data-act="export">백업 파일 저장</button></p>` : ""}
+    </section>
+    <section class="scope" aria-labelledby="scope-title">
+      <h2 id="scope-title">학습 범위</h2>
+      <fieldset class="types"><legend class="sr">유형</legend>
+        ${TYPES.map((t) => `<label><input type="checkbox" name="type" value="${t}" ${store.cfg.types.includes(t) ? "checked" : ""}><span>${TYPE_NAME[t]} <small>${cards.filter((c) => c.t === t).length}</small></span></label>`).join("")}
+      </fieldset>
+      <p class="tools"><button class="link" data-act="all">전체 선택</button> <button class="link" data-act="none">전체 해제</button></p>
+      <ul class="units">
+        ${units.map((u) => {
+          const seen = u.cards.filter((c) => store.cards[c.id]);
+          const stable = seen.filter((c) => store.cards[c.id].s >= STABLE).length;
+          const pct = (n) => ((n / u.cards.length) * 100).toFixed(1);
+          return `<li><label><input type="checkbox" name="unit" value="${u.unit}" ${store.cfg.units.includes(u.unit) ? "checked" : ""}>
+            <span class="name">${esc(u.title)}</span></label>
+            <span class="num">${seen.length} / ${u.cards.length}</span>
+            <span class="bar" role="img" aria-label="학습 ${seen.length}개, 정착 ${stable}개, 전체 ${u.cards.length}개"><i style="width:${pct(seen.length)}%"></i><b style="width:${pct(stable)}%"></b></span></li>`;
+        }).join("")}
+      </ul>
+      <p class="legend"><i></i> 한 번 이상 학습 <b></b> 정착 (기억이 ${STABLE}일 넘게 유지)</p>
+    </section>
+  </div>`;
 }
 
-function cardStatus(c) {
-  const st = store.cards[c.id];
-  if (!st || st.state === State.New) return '<span class="st new">새 카드</span>';
-  if (st.state !== State.Review) return '<span class="st learn">학습 중</span>';
-  const r = retrievability(st, Date.now());
-  return `<span class="st">다음 ${new Date(st.due).toLocaleDateString("ko-KR")} · 기억률 ${pct(r)}</span>`;
-}
-
-function renderNode(id) {
-  const n = deck.nodes.get(id);
-  if (!n || n.level === 0) return renderTree();
-  const path = pathOf(deck, id);
-  const cards = deck.cardsByNode.get(id) ?? [];
-  const kids = n.children.map((c) => deck.nodes.get(c));
-  const lead = extraText(n) ? `<p class="lead">${rich(n.text)}</p>` : "";
-  $app.innerHTML = `
-    <div class="crumbs">${crumbs(path.slice(0, -1))}</div>
-    <h1><span class="lbl">${esc(n.label)}</span> ${esc(nodeName(n))}</h1>
-    ${lead}
-    <div class="actions"><a class="btn primary" href="#/study/${id}">이 범위 학습</a>${n.parent && n.parent !== deck.root ? `<a class="btn" href="#/node/${n.parent}">상위로</a>` : `<a class="btn" href="#/tree">트리</a>`}</div>
-    ${n.body.length ? `<section class="body">${bodyHtml(n.body)}</section>` : ""}
-    ${kids.length ? `<h2>하위 항목</h2><ol class="kids">${kids.map((k) => `<li><a href="#/node/${k.id}">${esc(k.title)}</a>${k.children.length ? ` <span class="muted">(${k.children.length})</span>` : ""}</li>`).join("")}</ol>` : ""}
-    ${cards.length ? `<h2>이 항목의 카드</h2><ul class="cards">${cards.map((c) => `<li><span class="type t-${c.type}">${TYPE_LABEL[c.type]}</span> ${esc(c.prompt ?? (c.type === "locate" ? "이 내용은 어디에 속할까?" : ""))} ${cardStatus(c)}</li>`).join("")}</ul>` : ""}`;
-}
-
-// ---- study ----------------------------------------------------------------------------------------
-function startCard(card) {
-  view.current = { card, phase: "ask", typed: "", checks: [], ox: null, unsure: false, locate: { step: 0, mistakes: [], picks: [] } };
-}
-
-function renderStudy(scope = view.scope) {
-  view.scope = scope;
-  const now = Date.now();
-  const opts = queueOpts(scope);
-  const { card, counts, nextLearning } = nextCard(deck, store.cards, now, opts);
-  if (!view.current || view.current.scopeKey !== scope) {
-    view.current = null;
-    if (card) {
-      startCard(card);
-      view.current.scopeKey = scope;
-    }
-  }
-  const scopeNode = scope ? deck.nodes.get(scope) : null;
-  const head = `<div class="study-head">
-      <div class="scope">${scopeNode ? crumbs(pathOf(deck, scope)) : "전체 범위"}</div>
-      <div class="counts"><span class="c-new">새 ${counts.fresh}</span><span class="c-learn">학습 ${counts.learning}</span><span class="c-rev">복습 ${counts.review}</span>${view.undo ? '<button class="link" id="undo">되돌리기</button>' : ""}</div>
-    </div>`;
-  if (!view.current) {
-    const more = nextLearning ? `<p>학습 중인 카드가 ${new Date(nextLearning).toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit" })}에 다시 나옵니다.</p>` : "";
-    const newCap = opts.newLeft <= 0 ? `<p class="muted">오늘의 새 카드 한도(${store.settings.newPerDay}장)를 다 썼습니다. 설정에서 바꿀 수 있습니다.</p>` : "";
-    $app.innerHTML = `${head}<section class="done"><h2>지금 볼 카드가 없습니다</h2>${more}${newCap}<a class="btn" href="#/">홈으로</a> <a class="btn" href="#/tree">트리 보기</a></section>`;
-    bindUndo();
+/* ---------- 학습 ---------- */
+function study() {
+  const { card, counts } = currentPlan();
+  clearInterval(ticker);
+  if (!card) {
+    cur = null;
+    const { done } = todayStats();
+    app.innerHTML = `<div class="done"><h1>오늘 학습을 마쳤습니다</h1><p>오늘 ${done}회 풀었습니다. 다음 복습은 기억이 흐려질 무렵에 다시 나옵니다.</p>
+      <p class="row"><a class="btn primary" href="#/">홈으로</a>${undoStack.length ? `<button class="btn" data-act="undo">직전 평가 취소 <kbd>Z</kbd></button>` : ""}</p></div>`;
     return;
   }
-  $app.innerHTML = `${head}<section class="card" id="card"></section>`;
-  bindUndo();
-  drawCard();
+  cur = { card, shown: false, hint: false, started: Date.now() };
+  app.innerHTML = `
+  <div class="study">
+    <div class="status">
+      <a href="#/" class="link">끝내기</a>
+      <span class="left"><span>다시 <b>${counts.again}</b></span><span>복습 <b>${counts.due}</b></span><span>새 문항 <b>${counts.fresh}</b></span></span>
+      <span class="right">${undoStack.length ? `<button class="link" data-act="undo" title="직전 평가 취소 (Z)">되돌리기</button>` : ""}<button class="link" data-act="help">단축키</button></span>
+    </div>
+    <article class="card">
+      ${metaLine(card)}
+      ${questionHTML(card)}
+      <div id="work">${workHTML(card)}</div>
+      <div id="answer" tabindex="-1" aria-live="polite"></div>
+    </article>
+    <div class="rate" id="rate" hidden></div>
+  </div>`;
+  if (card.t === "short") $("#work input").focus({ preventScroll: true });
+  if (card.t === "real") {
+    const tick = () => {
+      const s = Math.floor((Date.now() - cur.started) / 1000);
+      const el = $("#timer");
+      if (el) el.textContent = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+    };
+    ticker = setInterval(tick, 1000);
+  }
+  scrollTo(0, 0);
 }
 
-function bindUndo() {
-  document.getElementById("undo")?.addEventListener("click", () => {
-    const u = view.undo;
-    if (!u) return;
-    if (u.prev) store.cards[u.id] = u.prev;
-    else delete store.cards[u.id];
-    store.day = u.day;
-    store.log.pop();
-    save();
-    view.undo = null;
-    startCard(deck.byId.get(u.id));
-    view.current.scopeKey = view.scope;
-    renderStudy();
+// 주관식은 소주제 이름이 곧 정답일 수 있어 답을 낸 뒤에 보여준다
+const metaLine = (c) => `<p class="meta"><span class="kind">${TYPE_NAME[c.t]}</span> ${esc(c.unitTitle)}<span id="topic">${c.t === "short" ? "" : ` › ${esc(c.top)}`}</span> <span class="stars" title="중요도 ${c.s}">${"★".repeat(c.s)}<span class="sr">중요도 ${c.s}</span></span>${c.extra ? ` <span class="extra" title="노트에 없어 표준 교과서 내용으로 보강한 문항">보강</span>` : ""}</p>`;
+
+function questionHTML(c) {
+  if (c.t !== "real") return `<div class="q">${md(c.q)}</div>`;
+  const e = c.exam && c.exam.split("-");
+  const passage = c.p.split("\n").map((l) => `<p>${inline(l)}</p>`).join("");
+  return `<div class="paper"><p class="src">${e ? `${e[0]}년 5급 공채 2차 제${e[1]}문 ${e[2]})` : "예상문제"}</p><div class="passage">${passage}</div><p class="q">${inline(c.q)} <span class="pt">(${c.pt}점)</span></p></div>`;
+}
+
+function workHTML(c) {
+  if (c.t === "ox") return `<div class="ox"><button class="o" data-ox="1" aria-label="O 맞다">O</button><button class="x" data-ox="0" aria-label="X 틀리다">X</button></div>`;
+  if (c.t === "short") {
+    const many = c.b.length > 1;
+    return `<form class="short" autocomplete="off">
+      ${c.b.map((_, i) => `<div class="blank">${many ? `<span class="no">${i + 1}</span>` : ""}<input type="text" name="b${i}" aria-label="정답 ${many ? i + 1 : ""}" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="${i < c.b.length - 1 ? "next" : "done"}"><span class="hint" hidden></span></div>`).join("")}
+      ${many && c.any ? `<p class="small">순서는 상관없습니다.</p>` : ""}
+      <p class="row"><button type="button" class="btn" data-act="hint">초성 힌트 <kbd>/</kbd></button><button class="btn primary">제출 <kbd>Enter</kbd></button></p></form>`;
+  }
+  const guide = c.t === "real" ? `<span class="small">경과 <span id="timer">0:00</span> · 권장 ${Math.round(c.pt * 1.2)}분</span>` : "";
+  return `<div class="write"><textarea rows="${c.t === "real" ? 10 : 6}" aria-label="내 답안" placeholder="목차를 써 보거나 머릿속으로 구성한 뒤 모범답안과 비교하세요.">${esc(drafts.get(c.id) || "")}</textarea>
+    <p class="row">${guide}<button class="btn primary" data-act="reveal">모범답안 보기 <kbd>Space</kbd></button></p></div>`;
+}
+
+const pointsHTML = (c) => `<h3 class="label">채점 포인트</h3><ul class="points">${c.k.map((k) => `<li>${inline(k)}</li>`).join("")}</ul>`;
+const explainHTML = (c) => (c.x ? `<div class="explain">${md(c.x)}</div>` : "");
+
+function reveal(html) {
+  if (!cur || cur.shown) return;
+  cur.shown = true;
+  clearInterval(ticker);
+  const { card } = cur;
+  $("#answer").innerHTML = html + explainHTML(card);
+  $("#topic").textContent = ` › ${card.top}`;
+  const now = Date.now(), st = store.cards[card.id];
+  $("#rate").innerHTML = GRADES.map(([g, name, cls], i) => {
+    const r = grade(card.id, card.t, st, g, now, store.cfg);
+    return `<button class="${cls}" data-grade="${g}"><kbd>${i + 1}</kbd><b>${name}</b><small>${r.at ? "10분 뒤" : daysText(r.due - dayOf(now)) + " 뒤"}</small></button>`;
+  }).join("");
+  $("#rate").hidden = false;
+  document.activeElement?.blur();
+  $("#answer").focus({ preventScroll: true });
+  if (card.t === "essay" || card.t === "real") ($("#work").firstChild ? $("#work") : $("#answer")).scrollIntoView({ block: "start", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+}
+
+function answerOX(v) {
+  if (cur?.card.t !== "ox" || cur.shown) return;
+  const ok = v === cur.card.a;
+  app.querySelectorAll("[data-ox]").forEach((b) => {
+    const mine = (b.dataset.ox === "1") === v;
+    b.disabled = true;
+    b.classList.toggle("picked", mine);
+    b.classList.toggle("right", (b.dataset.ox === "1") === cur.card.a);
   });
+  reveal(`<p class="verdict ${ok ? "ok" : "no"}">${ok ? "맞았습니다." : "틀렸습니다."} 정답은 <b>${cur.card.a ? "O" : "X"}</b>입니다.</p>`);
 }
 
-function suggested() {
-  const v = view.current;
-  const c = v.card;
-  if (c.type === "ox") return suggestOx(v.ox === c.answer, v.unsure);
-  if (c.type === "locate") return suggestLocate(v.locate.mistakes, pathOf(deck, c.node).length - 1);
-  const n = c.keywords.length;
-  return suggestFromRatio(n ? v.checks.filter(Boolean).length / n : 0);
+function answerShort() {
+  const { card } = cur;
+  const inputs = [...app.querySelectorAll(".short input")].map((i) => i.value.trim());
+  const res = judge(card, inputs);
+  const hit = res.filter((r) => r.ok).length;
+  $("#work").innerHTML = "";
+  reveal(`<p class="verdict ${hit === res.length ? "ok" : "no"}">${hit === res.length ? "맞았습니다." : res.length > 1 ? `${res.length}개 중 ${hit}개 맞았습니다.` : "틀렸습니다."}</p>
+    <ul class="blanks">${res.map((r, i) => `<li class="${r.ok ? "ok" : "no"}"><span class="mark" aria-label="${r.ok ? "정답" : "오답"}">${r.ok ? "○" : "✕"}</span><span><strong>${esc(r.blank[0])}</strong>${r.blank.length > 1 ? ` <small>${r.blank.slice(1).map(esc).join(", ")}</small>` : ""}${r.ok ? "" : `<span class="mine">내 답: ${inputs[i] ? esc(inputs[i]) : "(빈칸)"}</span>`}</span></li>`).join("")}</ul>`);
 }
 
-function rateArea() {
-  const c = view.current.card;
-  const now = Date.now();
-  const p = preview(store.cards[c.id] ?? createCard(), now, fsrsOpts());
-  const sug = suggested();
-  return `<div class="rate">${[1, 2, 3, 4]
-    .map((g) => `<button class="r r${g}${g === sug ? " sugg" : ""}" data-rate="${g}"><b>${RATING_LABEL[g]}</b><span>${formatInterval(p[g].due - now)}</span></button>`)
-    .join("")}</div><p class="hint">Enter = 추천(${RATING_LABEL[sug]}) · 숫자 1–4로 직접 선택</p>`;
+function showHint() {
+  if (cur?.card.t !== "short" || cur.shown || cur.hint) return;
+  cur.hint = true;
+  app.querySelectorAll(".short .hint").forEach((el, i) => {
+    el.textContent = chosung(cur.card.b[i][0]);
+    el.hidden = false;
+  });
+  $("[data-act=hint]").disabled = true;
 }
 
-function drawCard() {
-  const v = view.current;
-  const c = v.card;
-  const el = document.getElementById("card");
-  const path = pathOf(deck, c.node);
-  const node = deck.nodes.get(c.node);
-  const answered = v.phase === "answer";
-  const ctx = c.type === "locate" ? "" : store.settings.pathBefore || answered ? `<div class="crumbs small">${crumbs(path, { link: answered, upTo: answered ? Infinity : 2 })}</div>` : "";
-  const badge = `<div class="badges"><span class="type t-${c.type}">${TYPE_LABEL[c.type]}</span>${c.kind && c.kind !== TYPE_LABEL[c.type] ? `<span class="kind">${esc(c.kind)}</span>` : ""}${store.cards[c.id]?.lapses ? `<span class="kind warn">${store.cards[c.id].lapses}회 망각</span>` : ""}</div>`;
-  let html = `${ctx}${badge}`;
-
-  if (c.type === "ox") {
-    html += `<p class="prompt">${rich(c.prompt)}</p>`;
-    if (!answered) {
-      html += `<div class="ox"><button class="btn ox-o" data-ox="1">O</button><button class="btn ox-x" data-ox="0">X</button></div>
-        <label class="unsure"><input type="checkbox" id="unsure" ${v.unsure ? "checked" : ""}> 헷갈렸음 (맞혀도 ‘어려움’으로)</label>`;
-    } else {
-      const ok = v.ox === c.answer;
-      html += `<div class="verdict ${ok ? "ok" : "bad"}">${ok ? "정답" : "오답"} · 정답은 ${c.answer ? "O" : "X"}</div><p class="explain">${rich(c.explain ?? "")}</p>`;
-    }
-  } else if (c.type === "locate") {
-    const anc = path.slice(0, -1);
-    const lines = node.body.filter((b) => b.t && !b.table).slice(0, 4);
-    html += `<p class="prompt">이 내용은 어느 단원·장에 속할까요?</p>
-      <div class="snippet"><b>${esc(node.title)}</b>${extraText(node) ? `<p>${rich(node.text)}</p>` : ""}${lines.map((b) => `<p class="muted">· ${rich(b.t)}</p>`).join("")}</div>`;
-    html += `<ol class="steps">${v.locate.picks
-      .map((pk, i) => {
-        const chosen = deck.nodes.get(pk.chosen);
-        const right = deck.nodes.get(pk.correct);
-        return `<li class="${pk.chosen === pk.correct ? "ok" : "bad"}">${pk.chosen === pk.correct ? "✓" : "✗"} ${esc(nodeName(chosen))}${pk.chosen === pk.correct ? "" : ` → 정답: ${esc(nodeName(right))}`}</li>`;
-      })
-      .join("")}</ol>`;
-    if (!answered) {
-      const step = v.locate.step;
-      const options = step === 0 ? units() : deck.nodes.get(anc[step - 1].id).children.map((id) => deck.nodes.get(id));
-      html += `<p class="muted">${step === 0 ? "단원을 고르세요" : "장을 고르세요"}</p><div class="choices">${options.map((o, i) => `<button class="choice" data-pick="${o.id}"><kbd>${i + 1}</kbd>${esc(nodeName(o))}</button>`).join("")}</div>`;
-    }
-  } else {
-    html += `<p class="prompt">${rich(c.prompt)}</p>`;
-    if (!answered) {
-      html += `<textarea id="typed" rows="${c.type === "essay" ? 9 : 5}" placeholder="${c.type === "essay" ? "목차를 써 보세요 (선택)" : "떠올린 내용을 써 보세요 (선택) — 쓴 만큼 키워드가 자동 체크됩니다"}">${esc(v.typed)}</textarea>
-        <button class="btn primary" id="reveal">정답 보기 <kbd>Space</kbd></button>`;
-    } else {
-      if (c.type !== "outline") html += `<div class="answer">${rich(c.answer)}</div>`;
-      if (v.typed.trim()) html += `<details class="mine"><summary>내가 쓴 답</summary><p>${rich(v.typed)}</p></details>`;
-      html += `<p class="muted">${c.type === "outline" ? "하위 항목 중 떠올린 것을 체크하세요" : "답에 들어간(떠올린) 키워드를 체크하세요"}</p>
-        <ul class="checks">${c.keywords.map((k, i) => `<li><label><input type="checkbox" data-check="${i}" ${v.checks[i] ? "checked" : ""}> ${c.type === "outline" ? `<span class="num">${i + 1 + (c.part ? (c.part[0] - 1) * 6 : 0)}</span>` : ""}${esc(k)}</label></li>`).join("")}</ul>`;
-    }
-  }
-
-  if (answered) {
-    if (c.type === "locate") html += `<div class="crumbs">${crumbs(path)}</div>`;
-    html += `<details class="source"><summary>원문 노트 보기</summary>${extraText(node) ? `<p class="lead">${rich(node.text)}</p>` : ""}${bodyHtml(node.body)}<a href="#/node/${node.id}">이 항목 페이지로 →</a></details>`;
-    html += `<div id="rate">${rateArea()}</div>`;
-  }
-  el.innerHTML = html;
-  bindCard();
-}
-
-function bindCard() {
-  const v = view.current;
-  const c = v.card;
-  const reveal = () => {
-    const t = document.getElementById("typed");
-    v.typed = t ? t.value : v.typed;
-    v.checks = matchKeywords(v.typed, c.keywords);
-    v.phase = "answer";
-    drawCard();
-  };
-  document.getElementById("reveal")?.addEventListener("click", reveal);
-  const typed = document.getElementById("typed");
-  if (typed) {
-    typed.addEventListener("input", () => (v.typed = typed.value));
-    typed.addEventListener("keydown", (e) => {
-      if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
-        e.preventDefault();
-        reveal();
-      }
-    });
-  }
-  document.getElementById("unsure")?.addEventListener("change", (e) => (v.unsure = e.target.checked));
-  document.querySelectorAll("[data-ox]").forEach((b) =>
-    b.addEventListener("click", () => {
-      v.ox = b.dataset.ox === "1";
-      v.phase = "answer";
-      drawCard();
-    }),
-  );
-  document.querySelectorAll("[data-pick]").forEach((b) => b.addEventListener("click", () => pick(b.dataset.pick)));
-  document.querySelectorAll("[data-check]").forEach((b) =>
-    b.addEventListener("change", () => {
-      v.checks[Number(b.dataset.check)] = b.checked;
-      document.getElementById("rate").innerHTML = rateArea();
-      bindRate();
-    }),
-  );
-  bindRate();
-  view.reveal = reveal;
-}
-
-function bindRate() {
-  document.querySelectorAll("[data-rate]").forEach((b) => b.addEventListener("click", () => rate(Number(b.dataset.rate))));
-}
-
-function pick(id) {
-  const v = view.current;
-  const anc = pathOf(deck, v.card.node).slice(0, -1);
-  const correct = anc[v.locate.step].id;
-  v.locate.picks.push({ chosen: id, correct });
-  if (id !== correct) v.locate.mistakes.push(v.locate.step);
-  v.locate.step++;
-  if (v.locate.step >= anc.length) v.phase = "answer";
-  drawCard();
+function revealEssay() {
+  const { card } = cur;
+  const mine = $("#work textarea").value.trim();
+  drafts.set(card.id, mine);
+  $("#work").innerHTML = mine ? `<h3 class="label">내 답안</h3><div class="mine-text">${esc(mine)}</div>` : "";
+  reveal(`${pointsHTML(card)}<h3 class="label">모범답안</h3><div class="model">${md(card.a)}</div>`);
 }
 
 function rate(g) {
-  const v = view.current;
-  if (!v || v.phase !== "answer") return;
-  const c = v.card;
-  const now = Date.now();
-  const prev = store.cards[c.id] ?? null;
-  const before = prev ?? createCard();
-  const day = today();
-  view.undo = { id: c.id, prev, day: JSON.parse(JSON.stringify(day)) };
-  store.cards[c.id] = schedule(before, g, now, fsrsOpts());
-  if (before.state === State.New) day.newDone++;
-  if (AUTHORED.has(c.type) && !day.buried.includes(c.node)) day.buried.push(c.node);
-  // Review log (card, rating, time, previous state, hours since last review) for later tuning.
-  store.log.push([c.id, g, now, before.state, before.last ? Math.round((now - before.last) / 36e5) : -1]);
-  if (store.log.length > 30000) store.log.splice(0, store.log.length - 30000);
+  if (!cur?.shown) return;
+  const { card } = cur, now = Date.now(), prev = store.cards[card.id];
+  undoStack.push([card.id, prev]);
+  store.cards[card.id] = grade(card.id, card.t, prev, g, now, store.cfg);
+  store.log.push([card.id, now, g]);
   save();
-  view.current = null;
-  renderStudy();
+  drafts.delete(card.id);
+  study();
 }
 
-document.addEventListener("keydown", (e) => {
-  if (!location.hash.startsWith("#/study") || !view.current) return;
-  const v = view.current;
-  const inText = e.target.tagName === "TEXTAREA" || e.target.tagName === "INPUT";
-  if (inText) return;
-  if (v.phase === "ask") {
-    if (v.card.type === "ox") {
-      if (e.key === "o" || e.key === "O" || e.key === "ArrowLeft") document.querySelector('[data-ox="1"]')?.click();
-      if (e.key === "x" || e.key === "X" || e.key === "ArrowRight") document.querySelector('[data-ox="0"]')?.click();
-    } else if (v.card.type === "locate") {
-      const btns = document.querySelectorAll("[data-pick]");
-      const i = Number(e.key) - 1;
-      if (i >= 0 && i < btns.length && i < 9) btns[i].click();
-    } else if (e.key === " " || e.key === "Enter") {
-      e.preventDefault();
-      view.reveal?.();
-    }
+function undo() {
+  const last = undoStack.pop();
+  if (!last) return;
+  const [id, prev] = last;
+  if (prev) store.cards[id] = prev;
+  else delete store.cards[id];
+  for (let i = store.log.length - 1; i >= 0; i--) if (store.log[i][0] === id) { store.log.splice(i, 1); break; }
+  save();
+  study();
+}
+
+/* ---------- 기출 ---------- */
+function examPage(year) {
+  const years = Object.keys(exams).sort().reverse();
+  const y = years.includes(year) ? year : years[0];
+  const answer = (n, k) => cards.find((c) => c.exam === `${y}-${n}-${k}`);
+  app.innerHTML = `<div class="exams"><h1>기출문제</h1>
+    <nav class="years" aria-label="연도">${years.map((v) => `<a href="#/exams/${v}" ${v === y ? 'aria-current="page"' : ""}>${v}</a>`).join("")}</nav>
+    <p class="row between"><span class="small">5급 공채 2차 행정학 · 100점 · 120분</span><button class="btn" data-act="clock">120분 재기</button></p>
+    ${exams[y].map((q) => `<section class="paper"><h2>제 ${q.n} 문. <span class="pt">(총 ${q.total}점)</span></h2><div class="passage">${q.p.split("\n").map((l) => `<p>${inline(l)}</p>`).join("")}</div>
+      ${q.subs.map((s) => {
+        const c = answer(q.n, s.n);
+        return `<div class="sub"><p class="q">${s.n}) ${inline(s.q)} <span class="pt">(${s.pt}점)</span></p>${c ? `<details><summary>모범답안 보기</summary>${pointsHTML(c)}<div class="model">${md(c.a)}</div>${explainHTML(c)}</details>` : ""}</div>`;
+      }).join("")}</section>`).join("")}
+    <p class="small">모범답안은 학습용 예시이며 공식 채점기준이 아닙니다.</p></div>`;
+}
+function toggleClock(btn) {
+  if (btn.dataset.end) {
+    clearInterval(ticker);
+    delete btn.dataset.end;
+    btn.textContent = "120분 재기";
     return;
   }
-  if (["1", "2", "3", "4"].includes(e.key)) rate(Number(e.key));
-  if (e.key === "Enter") {
-    e.preventDefault();
-    rate(suggested());
-  }
-});
+  btn.dataset.end = Date.now() + 120 * 60000;
+  const tick = () => {
+    const s = Math.round((btn.dataset.end - Date.now()) / 1000), a = Math.abs(s);
+    btn.textContent = `${s < 0 ? "초과 " : "남은 시간 "}${Math.floor(a / 60)}:${String(a % 60).padStart(2, "0")} · 멈추기`;
+  };
+  tick();
+  ticker = setInterval(tick, 1000);
+}
 
-// ---- settings -------------------------------------------------------------------------------------
-function renderSettings() {
-  const s = store.settings;
-  const seen = Object.values(store.cards).filter((c) => c.state !== State.New).length;
-  $app.innerHTML = `
-    <h1>설정</h1>
-    <form class="settings" id="sf">
-      <label>목표 기억률 <output id="ro">${pct(s.retention)}</output>
-        <input type="range" name="retention" min="0.8" max="0.97" step="0.01" value="${s.retention}">
-        <small>높일수록 복습이 잦아집니다. 시험이 가까우면 0.92–0.95를 권합니다.</small></label>
-      <label>하루 새 카드 <input type="number" name="newPerDay" min="0" max="300" value="${s.newPerDay}"></label>
-      <label>최대 복습 간격(일) <input type="number" name="maxIvl" min="7" max="3650" value="${s.maxIvl}">
-        <small>시험까지 남은 기간보다 짧게 두면 시험 전에 한 번은 다시 봅니다.</small></label>
-      <fieldset><legend>카드 유형</legend>${ALL_TYPES.map((t) => `<label class="inline"><input type="checkbox" name="type" value="${t}" ${s.types.includes(t) ? "checked" : ""}> ${TYPE_LABEL[t]}</label>`).join("")}</fieldset>
-      <fieldset><legend>학습 단원</legend>${units().map((u) => `<label class="inline"><input type="checkbox" name="unit" value="${u.id}" ${s.excludedUnits.includes(u.id) ? "" : "checked"}> ${esc(nodeName(u))}</label>`).join("")}</fieldset>
-      <label class="inline"><input type="checkbox" name="pathBefore" ${s.pathBefore ? "checked" : ""}> 문제를 풀기 전에 단원·장 위치 보여주기</label>
-    </form>
-    <h2>백업</h2>
-    <p class="muted">학습 기록은 이 브라우저에만 저장됩니다(카드 ${seen}장 학습, 기록 ${store.log.length}건). 기기를 옮길 때 내보내기/가져오기를 쓰세요.</p>
-    <div class="actions"><button class="btn" id="exp">내보내기</button><label class="btn">가져오기<input type="file" id="imp" accept="application/json" hidden></label><button class="btn danger" id="reset">기록 초기화</button></div>
-    <p class="foot">FSRS-5 · 트리 ${deck.nodes.size - 1}개 항목 · 카드 ${deck.cards.length}장 · 빌드 ${new Date(tree.builtAt).toLocaleString("ko-KR")}</p>`;
-  const f = document.getElementById("sf");
-  f.addEventListener("input", () => {
-    const fd = new FormData(f);
-    s.retention = Number(fd.get("retention"));
-    s.newPerDay = Math.max(0, Number(fd.get("newPerDay")) || 0);
-    s.maxIvl = Math.max(7, Number(fd.get("maxIvl")) || 365);
-    const types = fd.getAll("type");
-    s.types = types.length ? types : s.types;
-    const on = new Set(fd.getAll("unit"));
-    s.excludedUnits = units().filter((u) => !on.has(u.id)).map((u) => u.id);
-    s.pathBefore = fd.get("pathBefore") === "on";
-    document.getElementById("ro").textContent = pct(s.retention);
-    save();
-  });
-  document.getElementById("exp").addEventListener("click", () => {
-    const blob = new Blob([JSON.stringify(store)], { type: "application/json" });
-    const a = document.createElement("a");
-    a.href = URL.createObjectURL(blob);
-    a.download = `pubadm-backup-${studyDay(Date.now())}.json`;
-    a.click();
-    URL.revokeObjectURL(a.href);
-  });
-  document.getElementById("imp").addEventListener("change", async (e) => {
-    const file = e.target.files[0];
-    if (!file) return;
-    try {
-      const data = JSON.parse(await file.text());
-      if (data?.v !== 1 || typeof data.cards !== "object") throw new Error("형식이 맞지 않습니다");
-      if (!confirm(`백업의 카드 ${Object.keys(data.cards).length}장 기록으로 현재 기록을 덮어씁니다. 계속할까요?`)) return;
-      store = { ...freshStore(), ...data, settings: { ...DEFAULT_SETTINGS, ...data.settings } };
-      save();
-      renderSettings();
-    } catch (err) {
-      alert(`가져오기 실패: ${err.message}`);
+/* ---------- 문항 모아보기 ---------- */
+const browse = { unit: "01", type: "", q: "" };
+function cardPage(unit) {
+  if (UNITS.includes(unit)) browse.unit = unit;
+  app.innerHTML = `<div class="browse"><h1>문항 모아보기</h1>
+    <form class="filters" onsubmit="return false">
+      <label>단원 <select name="unit"><option value="">전체</option>${units.map((u) => `<option value="${u.unit}" ${u.unit === browse.unit ? "selected" : ""}>${esc(u.title)}</option>`).join("")}</select></label>
+      <label>유형 <select name="type"><option value="">전체</option>${TYPES.map((t) => `<option value="${t}" ${t === browse.type ? "selected" : ""}>${TYPE_NAME[t]}</option>`).join("")}</select></label>
+      <label class="grow">검색 <input type="search" name="q" value="${esc(browse.q)}" placeholder="학자, 개념, 제도"></label>
+    </form><div id="list"></div></div>`;
+  drawList();
+}
+function drawList() {
+  const words = browse.q.toLowerCase().split(/\s+/).filter(Boolean);
+  const hit = cards.filter((c) => (!browse.unit || c.unit === browse.unit) && (!browse.type || c.t === browse.type) && words.every((w) => c.text.includes(w)));
+  const MAX = 300;
+  let sec = "", html = `<p class="small">${hit.length}개${hit.length > MAX ? ` 중 앞의 ${MAX}개` : ""}</p>`;
+  const today = dayOf(Date.now());
+  for (const c of hit.slice(0, MAX)) {
+    if (c.unit + c.sec !== sec) {
+      sec = c.unit + c.sec;
+      html += `<h2>${browse.unit ? "" : `<small>${esc(c.unitTitle)}</small> `}${esc(c.sec)}</h2>`;
     }
-  });
-  document.getElementById("reset").addEventListener("click", () => {
-    if (!confirm("모든 학습 기록을 지웁니다. 되돌릴 수 없습니다. 계속할까요?")) return;
-    store = { ...freshStore(), settings: store.settings };
-    save();
-    renderSettings();
-  });
+    const st = store.cards[c.id];
+    const when = !st ? "미학습" : st.due <= today ? "오늘 복습" : `${daysText(st.due - today)} 뒤`;
+    const ans = c.t === "ox" ? `<p><strong>${c.a ? "O" : "X"}</strong></p>` : c.t === "short" ? `<p>${c.b.map((b) => `<strong>${esc(b[0])}</strong>`).join(", ")}</p>` : `${pointsHTML(c)}<div class="model">${md(c.a)}</div>`;
+    const src = c.exam ? `<b>[${c.exam.replace(/^(\d+)-(\d)-(\d)$/, "$1 기출 $2-$3")}]</b> ` : "";
+    html += `<details class="item"><summary><span class="kind">${TYPE_NAME[c.t]}</span><span class="t">${src}${inline(c.q)}</span><span class="when">${when}</span></summary>${c.t === "real" && !c.exam ? `<div class="passage">${inline(c.p)}</div>` : ""}${ans}${explainHTML(c)}</details>`;
+  }
+  $("#list").innerHTML = html;
 }
 
-// ---- router ---------------------------------------------------------------------------------------
-function route() {
-  const [, page = "", arg] = location.hash.split("/");
-  document.querySelectorAll("[data-nav]").forEach((a) => a.classList.toggle("on", a.dataset.nav === (page || "home") || (page === "node" && a.dataset.nav === "tree")));
-  if (page !== "study") view.current = null;
-  if (page === "tree") renderTree();
-  else if (page === "node") renderNode(arg);
-  else if (page === "study") renderStudy(arg && deck.nodes.has(arg) ? arg : null);
-  else if (page === "settings") renderSettings();
-  else renderHome();
-  window.scrollTo(0, 0);
+/* ---------- 설정 ---------- */
+function settings() {
+  const { cfg } = store;
+  app.innerHTML = `<div class="settings"><h1>설정</h1>
+    <form id="cfg" onsubmit="return false">
+      <label><span>하루 새 문항 수<small>전체 ${cards.length}개를 하루 ${cfg.newPerDay || 1}개씩 보면 ${Math.ceil(cards.length / (cfg.newPerDay || 1))}일에 한 번 끝납니다.</small></span><input type="number" name="newPerDay" min="0" max="500" value="${cfg.newPerDay}"></label>
+      <label><span>새 문항 순서<small>중요도순은 ★★★ 문항부터 전 단원을 훑습니다.</small></span><select name="order"><option value="star" ${cfg.order === "star" ? "selected" : ""}>중요도순</option><option value="unit" ${cfg.order === "unit" ? "selected" : ""}>단원순</option></select></label>
+      <label><span>목표 기억률<small>높일수록 자주 복습합니다. 90%가 표준입니다.</small></span><select name="retention">${[0.8, 0.85, 0.9, 0.93, 0.95].map((r) => `<option value="${r}" ${r === cfg.retention ? "selected" : ""}>${Math.round(r * 100)}%</option>`).join("")}</select></label>
+      <label><span>시험일<small>정해 두면 학습한 문항이 시험 전 마지막 주까지 한 번은 더 나옵니다.</small></span><input type="date" name="exam" value="${cfg.exam}"></label>
+    </form>
+    <h2>학습 기록</h2>
+    <p>기록은 이 브라우저에만 저장됩니다. 다른 기기로 옮기거나 브라우저 데이터를 지우기 전에 백업 파일을 저장하세요.</p>
+    <p class="row"><button class="btn" data-act="export">백업 파일 저장</button><button class="btn" data-act="import">백업 불러오기</button><button class="btn danger" data-act="reset">기록 모두 지우기</button></p>
+    <p class="small">${store.backupAt ? `마지막 백업 ${new Date(store.backupAt).toLocaleDateString("ko-KR")}` : "아직 백업하지 않았습니다."} · 학습한 문항 ${Object.keys(store.cards).length}개 · 풀이 ${store.log.length}회</p>
+    <input type="file" id="file" accept="application/json,.json" hidden></div>`;
 }
-
-async function init() {
-  const [t, cards] = await Promise.all([fetch("data/tree.json").then((r) => r.json()), fetch("data/cards.json").then((r) => r.json())]);
-  tree = t;
-  deck = buildDeck(tree, cards);
-  store = loadStore();
-  window.addEventListener("hashchange", route);
+function exportFile() {
+  store.backupAt = Date.now();
+  save();
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([JSON.stringify(store)], { type: "application/json" }));
+  a.download = `행정학복습-${new Date().toLocaleDateString("sv-SE")}.json`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  if (!cur) route();
+}
+async function importFile(file) {
+  let s;
+  try {
+    s = JSON.parse(await file.text());
+    if (s?.v !== 2 || typeof s.cards !== "object" || !Array.isArray(s.log)) throw new Error("이 서비스의 백업 파일이 아닙니다.");
+  } catch (e) {
+    return alert("백업을 불러오지 못했습니다. " + e.message);
+  }
+  const n = Object.keys(s.cards).length;
+  if (!confirm(`백업에는 문항 ${n}개, 풀이 ${s.log.length}회가 있습니다.\n지금 이 브라우저의 기록(문항 ${Object.keys(store.cards).length}개)을 이 백업으로 바꿀까요?`)) return;
+  store = { v: 2, cards: s.cards, log: s.log, backupAt: s.backupAt || 0, cfg: { ...DEFAULTS, ...s.cfg } };
+  undoStack = [];
+  save();
   route();
 }
 
-init().catch((err) => {
-  $app.innerHTML = `<p class="error">데이터를 불러오지 못했습니다: ${esc(err.message)}</p>`;
+/* ---------- 입력 ---------- */
+const startStudy = () => (location.hash = "#/study");
+const actions = {
+  start: startStudy,
+  more: () => {
+    const { today, fresh } = todayStats();
+    store.bonus = { day: today, n: Math.max(0, fresh - store.cfg.newPerDay) + 10 };
+    save();
+    startStudy();
+  },
+  all: () => setUnits(UNITS),
+  none: () => setUnits([]),
+  hint: () => { showHint(); $(".short input").focus(); },
+  reveal: revealEssay,
+  undo,
+  help: () => help.showModal(),
+  export: exportFile,
+  import: () => $("#file").click(),
+  reset: () => {
+    if (!confirm("학습 기록을 모두 지웁니다. 되돌릴 수 없습니다. 계속할까요?")) return;
+    store.cards = {};
+    store.log = [];
+    undoStack = [];
+    save();
+    route();
+  },
+  clock: toggleClock,
+};
+function setUnits(list) {
+  store.cfg.units = [...list];
+  save();
+  home();
+}
+app.addEventListener("click", (e) => {
+  const b = e.target.closest("button");
+  if (!b) return;
+  if (b.dataset.ox) answerOX(b.dataset.ox === "1");
+  else if (b.dataset.grade) rate(+b.dataset.grade);
+  else if (b.dataset.act) actions[b.dataset.act](b);
 });
+app.addEventListener("submit", (e) => {
+  if (!e.target.matches(".short")) return;
+  e.preventDefault();
+  const inputs = [...e.target.querySelectorAll("input")];
+  const i = inputs.indexOf(document.activeElement);
+  if (i >= 0 && i < inputs.length - 1) inputs[i + 1].focus();
+  else answerShort();
+});
+app.addEventListener("change", (e) => {
+  const { name, value, checked } = e.target;
+  const pick = (all, list) => all.filter((v) => (v === value ? checked : list.includes(v)));
+  if (name === "type") store.cfg.types = pick(TYPES, store.cfg.types);
+  else if (name === "unit" && e.target.type === "checkbox") store.cfg.units = pick(UNITS, store.cfg.units);
+  else if (e.target.id === "file") {
+    if (e.target.files[0]) importFile(e.target.files[0]);
+    e.target.value = "";
+    return;
+  } else if (e.target.closest("#cfg")) {
+    if (name === "newPerDay") store.cfg.newPerDay = Math.min(500, Math.max(0, Math.round(+value) || 0));
+    else store.cfg[name] = name === "retention" ? +value : value;
+  } else if (e.target.closest(".filters")) {
+    browse[name] = value;
+    return drawList();
+  } else return;
+  save();
+  const sel = e.target.type === "checkbox" ? `input[name="${name}"][value="${value}"]` : `[name="${name}"]`;
+  const y = scrollY;
+  document.body.dataset.page === "settings" ? settings() : home();
+  $(sel)?.focus({ preventScroll: true });
+  scrollTo(0, y);
+});
+app.addEventListener("input", (e) => {
+  if (e.target.matches('.filters [name="q"]')) {
+    browse.q = e.target.value;
+    drawList();
+  } else if (e.target.matches(".short input") && e.target.value.includes("/")) {
+    // 한글 조합 중에는 keydown에서 막지 못한 '/'가 글자로 들어올 수 있다
+    e.target.value = e.target.value.replaceAll("/", "");
+    showHint();
+  } else if (e.target.matches(".write textarea")) drafts.set(cur.card.id, e.target.value);
+});
+
+addEventListener("keydown", (e) => {
+  if (help.open || e.isComposing) return;
+  const field = e.target.matches("input, textarea, select");
+  if (e.target.matches(".write textarea") && e.code === "Enter" && (e.metaKey || e.ctrlKey)) {
+    e.preventDefault();
+    return revealEssay();
+  }
+  if (e.metaKey || e.ctrlKey || e.altKey || e.repeat) return;
+  const page = document.body.dataset.page;
+  if (e.code === "Escape" && page === "study") {
+    if (field) e.target.blur();
+    else location.hash = "#/";
+    return;
+  }
+  if (e.target.matches(".short input") && e.code === "Slash" && !e.shiftKey) {
+    e.preventDefault();
+    return showHint();
+  }
+  if (field) return;
+  const hit = (fn) => { e.preventDefault(); fn(); };
+  if (e.key === "?") return hit(() => help.showModal());
+  const onControl = e.target.closest("button, a, summary");
+  if (page === "home") {
+    if (e.code === "Enter" && !onControl && $("[data-act=start]")) hit(startStudy);
+    return;
+  }
+  if (page !== "study") return;
+  // e.code를 쓰므로 한글 입력 상태에서도 동작한다
+  if (e.code === "KeyZ") return hit(undo);
+  if (!cur) return;
+  if (cur.shown) {
+    const n = { Digit1: 0, Digit2: 1, Digit3: 2, Numpad1: 0, Numpad2: 1, Numpad3: 2 }[e.code];
+    if (n !== undefined) hit(() => rate(GRADES[n][0]));
+    return;
+  }
+  const { t } = cur.card;
+  if (t === "ox") {
+    if (e.code === "KeyO" || e.code === "ArrowLeft") hit(() => answerOX(true));
+    else if (e.code === "KeyX" || e.code === "ArrowRight") hit(() => answerOX(false));
+  } else if (t === "short") {
+    if (e.code === "Slash") hit(actions.hint);
+    else if (e.code === "Enter" && !onControl) hit(() => $(".short input").focus());
+  } else if (e.code === "KeyE") hit(() => $(".write textarea").focus());
+  else if (e.code === "Space" && !onControl) hit(revealEssay);
+});
+
+/* ---------- 시작 ---------- */
+async function getJSON(path) {
+  const r = await fetch(path);
+  if (!r.ok) throw new Error(`${path} (${r.status})`);
+  return r.json();
+}
+try {
+  [exams, ...units] = await Promise.all([getJSON("data/exams.json"), ...UNITS.map((u) => getJSON(`data/${u}.json`))]);
+  for (const u of units) {
+    const secs = [...new Set(u.cards.map((c) => c.sec))];
+    for (const c of u.cards) {
+      Object.assign(c, { unit: u.unit, unitTitle: u.title, secNo: secs.indexOf(c.sec) });
+      if (c.exam) {
+        const [y, n, k] = c.exam.split("-");
+        const q = exams[y][n - 1], s = q.subs[k - 1];
+        Object.assign(c, { p: q.p, q: s.q, pt: s.pt });
+      }
+      c.text = [c.q, c.p, c.t === "ox" ? "" : c.a, c.x, c.sec, c.top, ...(c.k || []), ...(c.b || []).flat()].join(" ").toLowerCase();
+    }
+  }
+  cards = units.flatMap((u) => u.cards);
+  route();
+} catch (e) {
+  app.innerHTML = `<p class="loading">문항을 불러오지 못했습니다. 연결을 확인하고 새로고침해 주세요.<br><small>${esc(e.message)}</small></p>`;
+}
+if ("serviceWorker" in navigator && location.protocol === "https:") navigator.serviceWorker.register("sw.js");
