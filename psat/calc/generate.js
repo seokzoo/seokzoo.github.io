@@ -571,6 +571,6 @@ export function kindBag(weights, count, rng = createRng(randomSeed())) {
 export function numberedSet(group, number) {
   const { weights, count } = GROUPS[group]
   return kindBag(weights, count, createRng(`set:${group}:${number}`)).map((kind, i) =>
-    generate(kind, 3 + (5 * i) / (count - 1), `set${number}-${i}`),
+    generate(kind, 3 + (5 * i) / (count - 1), `${group}${number}-${i}`),
   )
 }

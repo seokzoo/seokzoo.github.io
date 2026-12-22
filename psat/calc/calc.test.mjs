@@ -259,7 +259,11 @@ test("번호 세트: 문항 수가 맞고, 재현되며, 뒤로 갈수록 어려
     assert.equal(new Set(set.map((p) => p.id)).size, set.length)
     assert.ok(set.every((p) => p.kind in GROUPS[group].weights))
   }
-  assert.notDeepEqual(numberedSet("compare", 1), numberedSet("compare", 2))
+  // 번호나 종류가 다른 세트끼리는 문제가 겹치지 않는다.
+  const ids = Object.keys(GROUPS).flatMap((group) =>
+    Array.from({ length: 20 }, (_, i) => numberedSet(group, i + 1).map((p) => p.id)).flat(),
+  )
+  assert.equal(new Set(ids).size, ids.length)
 })
 
 test("난이도 자동 조절: 정답률 80% 부근에서 멈춘다", () => {
