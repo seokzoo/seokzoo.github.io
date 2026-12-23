@@ -10,6 +10,9 @@ Writes (relative to this file's parent dir, i.e. action/data/):
 
 No API keys are used: prices come from yfinance, NFCI from the Chicago Fed data API (fallbacks: FRED, legacy CSV).
 If the VIX tab's download fails, the previous vix.json is kept so the SOXX tab still updates.
+
+For some hours after a session Yahoo can serve that day with an empty close. It is then filled from
+Yahoo's quote (funds) or Cboe's official file (indices), and older data never replaces newer data.
 """
 from __future__ import annotations
 
@@ -61,6 +64,49 @@ def retry(fn, tries=4, wait=5):
             time.sleep(wait * (i + 1))
 
 
+def drop_unfinished(df: pd.DataFrame) -> pd.DataFrame:
+    """Leave out today's row while the session is still running: signals need the close."""
+    now = pd.Timestamp.now(tz="America/New_York")
+    today = pd.Timestamp(now.date())
+    return df if now.hour * 60 + now.minute >= 16 * 60 + 15 else df[df.index < today]
+
+
+def last_session(ticker: str) -> tuple[pd.Timestamp, float, float]:
+    """Date, open and close of the last session. The close comes from Yahoo's quote, not its daily bars."""
+    t = yf.Ticker(ticker)
+    bars = t.history(period="5d", auto_adjust=False)  # adjusting would blank the open as well
+    meta = t.history_metadata
+    at = meta["regularMarketTime"]
+    at = pd.Timestamp(at, unit="s", tz="UTC") if isinstance(at, (int, float)) else pd.Timestamp(at)
+    day = at.tz_convert("America/New_York").date()
+    opens = bars["Open"][bars.index.date == day]
+    return pd.Timestamp(day), float(opens.iloc[-1]) if len(opens) else math.nan, float(meta["regularMarketPrice"])
+
+
+def cboe_closes(name: str) -> pd.Series:
+    raw = pd.read_csv(io.StringIO(retry(lambda: _get(CBOE_CSV.format(name), timeout=30), tries=2)))
+    return pd.Series(raw["CLOSE"].values, index=pd.to_datetime(raw["DATE"], format="%m/%d/%Y"))
+
+
+def fill_closes(df: pd.DataFrame, tickers: list[str]) -> pd.DataFrame:
+    """Fill prices Yahoo's daily bars left empty: any day for an index, the last session for a fund."""
+    df = drop_unfinished(df).copy()
+    for t in tickers:
+        gaps = df.index[df[t]["Close"].isna()]
+        try:
+            if t.startswith("^"):
+                if len(gaps):
+                    df.loc[gaps, (t, "Close")] = cboe_closes(t[1:]).reindex(gaps).values
+            elif len(gaps) and gaps[-1] == df.index[-1]:
+                day, first, price = retry(lambda: last_session(t), tries=2)
+                if day == gaps[-1]:
+                    df.loc[day, [(t, "Open"), (t, "Close")]] = [first, price]
+                    print(f"{t}: {day.date()} open {first:.2f}, close {price:.2f} taken from the quote")
+        except Exception as e:  # noqa: BLE001
+            print(f"{t}: could not fill the missing close: {e}", file=sys.stderr)
+    return df
+
+
 def fetch_prices() -> dict:
     df = retry(
         lambda: yf.download(
@@ -72,6 +118,11 @@ def fetch_prices() -> dict:
             threads=False,
         )
     )
+    df = fill_closes(df, TICKERS)
+    # A last day without all its inputs cannot be judged, so leave it for the next run
+    needed = [("SOXX", "Close"), ("SOXL", "Open"), ("SOXL", "Close"), ("SGOV", "Close"), ("^VIX", "Close")]
+    while len(df) and df[needed].iloc[-1].isna().any():
+        df = df.iloc[:-1]
     soxx = df["SOXX"].dropna(subset=["Close"])
     if len(soxx) < 1000:
         raise RuntimeError("SOXX history looks too short")
@@ -88,23 +139,18 @@ def fetch_prices() -> dict:
 
 
 def fetch_vix(calendar: list[str]) -> dict:
-    """VIX tab data on the SOXX calendar. Gaps in Yahoo's VIX/VIX3M are filled from Cboe's own CSV."""
+    """VIX tab data on the SOXX calendar."""
     df = retry(
         lambda: yf.download(VIX_TICKERS, start=VIX_START, auto_adjust=True, progress=False, group_by="ticker", threads=False)
     )
     dates = pd.DatetimeIndex([d for d in calendar if d >= VIX_START])
+    # Yahoo can lack whole days of an index, so put it on the calendar before filling
+    df = fill_closes(df.reindex(dates), VIX_TICKERS)
     out: dict = {"dates": [d.strftime("%Y-%m-%d") for d in dates]}
     for t in VIX_TICKERS:
         sub = df[t].reindex(dates)
         close = sub["Close"]
         key = t.replace("^", "")
-        if t.startswith("^") and close.isna().any():
-            try:
-                raw = pd.read_csv(io.StringIO(retry(lambda: _get(CBOE_CSV.format(key), timeout=30), tries=2)))
-                cboe = pd.Series(raw["CLOSE"].values, index=pd.to_datetime(raw["DATE"], format="%m/%d/%Y"))
-                close = close.fillna(cboe.reindex(dates))
-            except Exception as e:  # noqa: BLE001
-                print(f"Cboe {key} fallback failed: {e}", file=sys.stderr)
         if key in ("VIX", "VIX3M", "SPY") and close.notna().sum() < 1000:
             raise RuntimeError(f"{key} history looks too short")
         entry = {"c": [rnd(v) for v in close.tolist()]}
@@ -164,9 +210,17 @@ def write_if_changed(path: Path, obj) -> bool:
     return True
 
 
+def last_date(path: Path) -> str:
+    return json.loads(path.read_text())["dates"][-1] if path.exists() else ""
+
+
 def main() -> None:
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     prices = fetch_prices()
+    kept = last_date(OUT_DIR / "prices.json")
+    if prices["dates"][-1] < kept:
+        print(f"::warning::Yahoo only has {prices['dates'][-1]}, keeping the committed data up to {kept}")
+        return
     nfci, nfci_src = fetch_nfci()
     changed = write_if_changed(OUT_DIR / "prices.json", prices)
     changed |= write_if_changed(OUT_DIR / "nfci.json", nfci)

@@ -35,8 +35,11 @@ Data pipeline
   the SOXX calendar. NFCI: the Chicago Fed data API
   (api.data.chicagofed.org/NFCI/nfci-data-series-csv.csv, no key) first, then FRED, then the
   legacy chicagofed.org CSV (frozen at 2026-04-24). FRED tends to time out from GitHub Actions.
-  VIX tab: ^VIX, ^VIX3M, SPY, SVIX, UVIX from yfinance; gaps in the two indices are filled from
-  Cboe's CSV. If this part fails, the old vix.json stays and the SOXX tab still updates.
+  VIX tab: ^VIX, ^VIX3M, SPY, SVIX, UVIX from yfinance; if this part
+  fails, the old vix.json stays and the SOXX tab still updates.
+  Empty prices: from the evening (New York) on, Yahoo can serve the last session with an empty open and
+  close for many hours. Funds are then filled from Yahoo's quote, indices from Cboe's CSV. Data that ends earlier
+  than what is committed is never written, and a session still running is left out.
 
   Local refresh:  python3 action/scripts/fetch_data.py   (needs yfinance, pandas)
 
