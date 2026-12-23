@@ -2,6 +2,7 @@ import { TYPES, AGAIN, GOOD, EASY, dayOf, dayOfDate, chosung, judge, grade, plan
 import { md, esc, inline } from "./md.js";
 
 const KEY = "pubadm.fsrs.v2"; // 학습 기록은 이 브라우저의 localStorage에만 저장된다
+const DRAFT_KEY = "pubadm.drafts.v1";
 const TYPE_NAME = { ox: "OX", short: "주관식", essay: "서술형", real: "실전형" };
 const GRADES = [[AGAIN, "어려움", "again"], [GOOD, "익숙함", "good"], [EASY, "쉬움", "easy"]];
 const UNITS = ["01", "02", "03", "04", "05", "06", "07", "08", "09", "10"];
@@ -17,7 +18,10 @@ let store = load();
 let cur = null; // 지금 풀고 있는 문항
 let undoStack = [];
 let ticker = 0;
-const drafts = new Map();
+let drafts = new Map(); // 쓰던 답안. 새로고침해도 남도록 이 탭의 sessionStorage에도 둔다
+try {
+  drafts = new Map(JSON.parse(sessionStorage.getItem(DRAFT_KEY)) || []);
+} catch {}
 
 /* ---------- 저장 ---------- */
 function load() {
@@ -33,6 +37,13 @@ function save() {
   } catch (e) {
     alert("학습 기록을 저장하지 못했습니다. 브라우저 저장 공간이나 사생활 보호 모드를 확인해 주세요.\n" + e.message);
   }
+}
+function setDraft(id, text) {
+  if (text) drafts.set(id, text);
+  else drafts.delete(id);
+  try {
+    sessionStorage.setItem(DRAFT_KEY, JSON.stringify([...drafts]));
+  } catch {}
 }
 addEventListener("storage", (e) => {
   if (e.key !== KEY) return;
@@ -252,7 +263,7 @@ function showHint() {
 function revealEssay() {
   const { card } = cur;
   const mine = $("#work textarea").value.trim();
-  drafts.set(card.id, mine);
+  setDraft(card.id, mine);
   $("#work").innerHTML = mine ? `<h3 class="label">내 답안</h3><div class="mine-text">${esc(mine)}</div>` : "";
   reveal(`${pointsHTML(card)}<h3 class="label">모범답안</h3><div class="model">${md(card.a)}</div>`);
 }
@@ -260,22 +271,23 @@ function revealEssay() {
 function rate(g) {
   if (!cur?.shown) return;
   const { card } = cur, now = Date.now(), prev = store.cards[card.id];
-  undoStack.push([card.id, prev]);
+  undoStack.push([card.id, prev, drafts.get(card.id)]);
   store.cards[card.id] = grade(card.id, card.t, prev, g, now, store.cfg);
   store.log.push([card.id, now, g]);
   save();
-  drafts.delete(card.id);
+  setDraft(card.id, "");
   study();
 }
 
 function undo() {
   const last = undoStack.pop();
   if (!last) return;
-  const [id, prev] = last;
+  const [id, prev, draft] = last;
   if (prev) store.cards[id] = prev;
   else delete store.cards[id];
   for (let i = store.log.length - 1; i >= 0; i--) if (store.log[i][0] === id) { store.log.splice(i, 1); break; }
   save();
+  setDraft(id, draft);
   study();
 }
 
@@ -463,7 +475,7 @@ app.addEventListener("input", (e) => {
     // 한글 조합 중에는 keydown에서 막지 못한 '/'가 글자로 들어올 수 있다
     e.target.value = e.target.value.replaceAll("/", "");
     showHint();
-  } else if (e.target.matches(".write textarea")) drafts.set(cur.card.id, e.target.value);
+  } else if (e.target.matches(".write textarea")) setDraft(cur.card.id, e.target.value);
 });
 
 addEventListener("keydown", (e) => {
