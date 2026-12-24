@@ -453,9 +453,10 @@ app.addEventListener("submit", (e) => {
 });
 app.addEventListener("change", (e) => {
   const { name, value, checked } = e.target;
+  const box = e.target.type === "checkbox"; // '문항' 화면의 고르기 칸도 이름이 type, unit이다
   const pick = (all, list) => all.filter((v) => (v === value ? checked : list.includes(v)));
-  if (name === "type") store.cfg.types = pick(TYPES, store.cfg.types);
-  else if (name === "unit" && e.target.type === "checkbox") store.cfg.units = pick(UNITS, store.cfg.units);
+  if (name === "type" && box) store.cfg.types = pick(TYPES, store.cfg.types);
+  else if (name === "unit" && box) store.cfg.units = pick(UNITS, store.cfg.units);
   else if (e.target.id === "file") {
     if (e.target.files[0]) importFile(e.target.files[0]);
     e.target.value = "";
@@ -468,7 +469,7 @@ app.addEventListener("change", (e) => {
     return drawList();
   } else return;
   save();
-  const sel = e.target.type === "checkbox" ? `input[name="${name}"][value="${value}"]` : `[name="${name}"]`;
+  const sel = box ? `input[name="${name}"][value="${value}"]` : `[name="${name}"]`;
   const y = scrollY;
   document.body.dataset.page === "settings" ? settings() : home();
   $(sel)?.focus({ preventScroll: true });
