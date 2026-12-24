@@ -1,7 +1,7 @@
 {
- "updatedAt": "2026-12-23T11:15:51Z",
- "lastDate": "2026-12-22",
- "nfciLastObs": "2026-12-11",
+ "updatedAt": "2026-12-24T02:50:17Z",
+ "lastDate": "2026-12-23",
+ "nfciLastObs": "2026-12-18",
  "sources": {
   "prices": "Yahoo Finance via yfinance (auto_adjust=True)",
   "nfci": "https://api.data.chicagofed.org/NFCI/nfci-data-series-csv.csv"
