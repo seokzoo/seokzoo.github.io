@@ -111,6 +111,7 @@ test("최댓값·순서·추이: 정답이 별도 검산과 일치하고 동점�
             .slice(1)
             .map((x, i) => ({ ">": "+", "<": "-", "=": "=" })[relation(x, v[i])])
           assert.equal(p.answer, signs.join(""), p.id)
+          assert.match(p.answer, /^[+-]+$/, p.id)
           continue
         }
         const ranked = v.map((_, i) => i).sort((i, j) => v[j] - v[i])
@@ -353,6 +354,13 @@ test("예전 버전의 오답 기록을 현재 형식으로 바꾼다", () => {
   assert.equal(convert(sum([900, 800, 700, 600], [3000])), null)
   const tie = { left_expr: "200/400", right_expr: "300/600" }
   assert.equal(convert({ id: "div-1-9", type: "division_comparison", detail: tie }), null)
+  const trend = (...items) => {
+    const problem = { id: "g:trend", kind: "trend", items }
+    return { ...problem, answer: solve(problem) }
+  }
+  const [half, third, same] = ["\\frac{200}{400}", "\\frac{100}{300}", "\\frac{300}{600}"]
+  assert.equal(convert(trend(half, third, same)).answer, "-+")
+  assert.equal(convert(trend(half, same, third)), null)
   const fresh = generate("sum", 4, "keep")
   assert.equal(convert(fresh), fresh)
   assert.deepEqual(solve(fresh), fresh.answer)

@@ -132,7 +132,6 @@ const draftActions = (ready) => `
 
 const TREND_KEYS = [
   ["+", "증가"],
-  ["=", "유지"],
   ["-", "감소"],
 ]
 const trendSign = (s) => (s === "-" ? "−" : s)
@@ -163,12 +162,12 @@ function trendHtml(item) {
         <span class="trend-btn-sym">${trendSign(sym)}</span><span class="trend-btn-desc">${name}</span>
       </button>`,
   ).join("")
-  return `<div class="q-title">값이 <strong>증가(+), 유지(=), 감소(−)</strong>하는지 차례로 입력하세요.</div>
+  return `<div class="q-title">값이 <strong>증가(+), 감소(−)</strong>하는지 차례로 입력하세요.</div>
     <div class="trend-sequence-container">${sequence}</div>
     <div class="trend-slots-area">${slots}</div>
     <div class="trend-keypad">${keys}</div>
     ${draftActions(isDraftFull(item))}
-    ${hint("키보드: + = − 로 입력, Backspace로 취소, Enter로 제출")}`
+    ${hint("키보드: + − 로 입력, Backspace로 취소, Enter로 제출")}`
 }
 
 // ---------- 표 빈칸 ----------

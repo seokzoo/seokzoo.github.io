@@ -98,10 +98,9 @@ const legacyTable = ({ detail }) => ({
   },
 })
 
-// 지금은 내지 않는 문제: '='가 정답인 대소 비교, 합끼리 비교하거나 항이 너무 많은 다항 덧셈
+// 지금은 내지 않는 문제: '='가 정답에 들어가는 대소 비교·증감 추이, 합끼리 비교하거나 항이 너무 많은 다항 덧셈
 function isRetired({ kind, answer, data }) {
-  if (KINDS[kind].group !== "compare") return false
-  if (answer === "=") return true
+  if (["compare", "trend"].includes(KINDS[kind].group) && answer.includes("=")) return true
   if (kind !== "sum") return false
   const [one, many] = [data.left.length, data.right.length].sort((x, y) => x - y)
   return one > 1 || many > SUM_TERMS[1]

@@ -305,39 +305,25 @@ function order(rng, target) {
 }
 
 // ---------- 증감 추이 ----------
+// 각 단계는 증가 아니면 감소다. 이웃한 두 값이 같은 문제는 나오지 않는다.
 
 function trend(rng, target, level) {
   const n = level < 4 ? 4 : level < 7 ? 5 : 6
-  const flat = rng.chance(0.15) ? rng.int(0, n - 2) : -1 // '='인 단계
   const dir = rng.chance(0.8) ? 1 : -1 // 분모가 커지는 추세인지 작아지는 추세인지
   const dens = [rng.log(300, 40000)]
   while (dens.length < n) {
     const step = 1 + rng.real(target * 1.5, Math.max(0.25, target * 4))
     dens.push(dir > 0 ? dens.at(-1) * step : dens.at(-1) / step)
   }
-  const start = Math.max(flat, 0)
   let value = rng.log(0.06, 1.6)
-  const points = new Array(n)
-  if (flat >= 0) {
-    const q = rng.int(17, 70)
-    const p = Math.round(q * value)
-    const [j, k] = [Math.round(dens[flat] / q), Math.round(dens[flat + 1] / q)]
-    if (p < 3 || j === k || j < 4 || k < 4) return null
-    value = p / q
-    points[flat] = [p * j, q * j]
-    points[flat + 1] = [p * k, q * k]
-  } else {
-    points[0] = [Math.round(value * dens[0]), Math.round(dens[0])]
-  }
-  const move = () => 1 + rng.sign() * target * rng.real(0.8, 1.6)
-  const fill = (i, v) => (points[i] = [Math.round(v * dens[i]), Math.round(dens[i])])
-  for (let i = start - 1, v = value; i >= 0; i--) fill(i, (v *= move()))
-  for (let i = start + (flat >= 0 ? 2 : 1), v = value; i < n; i++) fill(i, (v *= move()))
+  const points = dens.map((den, i) => {
+    if (i) value *= 1 + rng.sign() * target * rng.real(0.8, 1.6)
+    return [Math.round(value * den), Math.round(den)]
+  })
 
   if (points.some(([a, b]) => a < 30 || b < 80)) return null
   for (let i = 1; i < n; i++) {
     const [p, q] = [points[i - 1], points[i]]
-    if (i - 1 === flat) continue
     if (relativeGap(p[0] / p[1], q[0] / q[1]) < target * 0.6) return null
     if (obviousFraction(...p, ...q)) return null
     if (digitsNeeded(fractionBounds(...p), fractionBounds(...q)) < 2) return null

@@ -624,7 +624,7 @@ document.addEventListener("change", (event) => {
 })
 
 // 한글 입력 상태에서는 key가 "Process"로 올 수 있어 자판 위치로도 판단한다.
-const CODE_KEYS = { Comma: "<", Period: ">", Equal: "=", Minus: "-" }
+const CODE_KEYS = { Comma: "<", Period: ">", Equal: "+", Minus: "-" }
 const COMPARE_KEYS = { "<": "<", ",": "<", ">": ">", ".": ">" }
 
 function onQuizKey(event) {
@@ -652,7 +652,7 @@ function onQuizKey(event) {
   const digit = /^[1-9]$/.test(key) ? Number(key) - 1 : null
   if (kind === "max" && digit !== null && item.q.items[digit]) return (submit(digit), true)
   if (kind === "order" && digit !== null) return (place(digit), true)
-  if (kind === "trend" && ["+", "=", "-"].includes(key)) return (pushTrend(key), true)
+  if (kind === "trend" && ["+", "-"].includes(key)) return (pushTrend(key), true)
   if ((kind === "order" || kind === "trend") && key === "Backspace")
     return (unplace(item.draft.length - 1), true)
   if (KINDS[kind].group === "compare" && COMPARE_KEYS[key]) return (submit(COMPARE_KEYS[key]), true)
