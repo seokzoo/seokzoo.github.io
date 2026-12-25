@@ -1,6 +1,6 @@
 // 10_19 기출/연습 세트(10_19_prob.json)와, 예전 버전에서 저장된 오답을 현재 문제 형식으로 바꾼다.
-import { solve } from "./generate.js"
-import { gapForLevel } from "./kinds.js"
+import { SUM_TERMS, solve } from "./generate.js"
+import { KINDS, gapForLevel } from "./kinds.js"
 import { formatNumber as fmt, fracExpr, relativeGap, valueOf } from "./number.js"
 
 const SET_SIZE = 10
@@ -98,8 +98,22 @@ const legacyTable = ({ detail }) => ({
   },
 })
 
-// 저장된 오답(problemData) → 현재 형식. 알 수 없는 형식이면 null.
+// 지금은 내지 않는 문제: '='가 정답인 대소 비교, 합끼리 비교하거나 항이 너무 많은 다항 덧셈
+function isRetired({ kind, answer, data }) {
+  if (KINDS[kind].group !== "compare") return false
+  if (answer === "=") return true
+  if (kind !== "sum") return false
+  const [one, many] = [data.left.length, data.right.length].sort((x, y) => x - y)
+  return one > 1 || many > SUM_TERMS[1]
+}
+
+// 저장된 오답(problemData) → 현재 형식. 알 수 없는 형식이거나 지금은 내지 않는 문제면 null.
 export function restoreProblem(stored, examProblems) {
+  const problem = convertStored(stored, examProblems)
+  return problem && !isRetired(problem) ? problem : null
+}
+
+function convertStored(stored, examProblems) {
   if (!stored) return null
   if (stored.kind) return stored
   const exam = examProblems.find((p) => p.id === stored.id)

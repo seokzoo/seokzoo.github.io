@@ -52,15 +52,15 @@ function compareHtml({ q, response, correct }) {
     if (sym === q.answer) return "correct"
     return sym === response && !correct ? "selected-wrong" : ""
   }
-  const buttons = [">", "=", "<"]
+  const buttons = [">", "<"]
     .map(
       (sym) =>
-        `<button class="comp-btn ${mark(sym)}" data-act="answer" data-value="${sym}">${sym === "=" ? "=" : sym === ">" ? "&gt;" : "&lt;"}</button>`,
+        `<button class="comp-btn ${mark(sym)}" data-act="answer" data-value="${sym}">${sym === ">" ? "&gt;" : "&lt;"}</button>`,
     )
     .join("")
   return `<div class="q-title">${title}</div>${body}
     <div class="comp-actions">${buttons}</div>
-    ${hint("키보드: &gt; &nbsp;=&nbsp; &lt; 로 답하고 Enter로 다음 문제")}`
+    ${hint("키보드: &gt; &nbsp;&lt; 로 답하고 Enter로 다음 문제")}`
 }
 
 // ---------- 최댓값 ----------

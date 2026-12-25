@@ -114,7 +114,7 @@ async function renderCalcHome() {
     .join("")
   syncSetNumber()
   const button = $("review-btn")
-  const { length } = await store.recentWrong("calc")
+  const { length } = await wrongCalcProblems()
   button.textContent = `오답 복습 시작 (${length}문제)`
 }
 
@@ -207,17 +207,20 @@ function startSet() {
 
 const MAX_REVIEW = 15
 
+// 최근에 틀린 계산 문제 가운데 지금도 낼 수 있는 것
+const wrongCalcProblems = async () =>
+  (await store.recentWrong("calc"))
+    .map((rec) => restoreProblem(rec.problemData ?? { id: rec.id }, state.exam))
+    .filter(Boolean)
+
 async function startReview() {
-  const records = shuffle(await store.recentWrong(state.subject))
   if (state.subject === "constitution") {
+    const records = shuffle(await store.recentWrong("constitution"))
     const list = records.map((rec) => constitution.findQuestion(rec.id)).filter(Boolean)
     if (!list.length) return alert("최근 7일간 틀린 문제가 없습니다.")
     return startList({ mode: "review", info: "오답 복습" }, list)
   }
-  const wrong = records
-    .map((rec) => restoreProblem(rec.problemData ?? { id: rec.id }, state.exam))
-    .filter(Boolean)
-    .slice(0, MAX_REVIEW)
+  const wrong = shuffle(await wrongCalcProblems()).slice(0, MAX_REVIEW)
   if (!wrong.length) return alert("최근 7일간 틀린 문제가 없습니다.")
   // 틀린 문제 바로 뒤에 같은 유형의 새 문제를 하나씩 붙인다.
   startQuiz({
@@ -622,7 +625,7 @@ document.addEventListener("change", (event) => {
 
 // 한글 입력 상태에서는 key가 "Process"로 올 수 있어 자판 위치로도 판단한다.
 const CODE_KEYS = { Comma: "<", Period: ">", Equal: "=", Minus: "-" }
-const COMPARE_KEYS = { "<": "<", ",": "<", ">": ">", ".": ">", "=": "=" }
+const COMPARE_KEYS = { "<": "<", ",": "<", ">": ">", ".": ">" }
 
 function onQuizKey(event) {
   const key = event.key === "Process" ? CODE_KEYS[event.code] : event.key

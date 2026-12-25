@@ -20,7 +20,7 @@ import {
 } from "./number.js"
 import { GROUPS, KINDS, gapForLevel, roundLevel } from "./kinds.js"
 
-const TIE_RATE = 0.05 // '='가 정답인 비율
+export const SUM_TERMS = [4, 6] // 다항 덧셈의 항 수(최소, 최대)
 const MAX_TRIES = 20000
 
 const inRange = (gap, target) => gap >= target * 0.8 && gap <= target * 1.25
@@ -30,63 +30,35 @@ const total = (xs) => xs.reduce((s, x) => s + x, 0)
 // 1에서 벗어난 배율: 절반은 역수
 const scaleFactor = (rng, a, b) => (rng.chance(0.5) ? rng.real(a, b) : 1 / rng.real(a, b))
 
+// 두 값이 레벨의 목표 차이만큼 벌어지게 하는 배율. 어느 쪽이 클지는 반반
+const nudge = (rng, target) => 1 + rng.sign() * target * rng.real(0.8, 1.25)
+
 // a/b와 c/d의 대소가 계산 없이 보이는 경우:
 // 한쪽이 분자·분모 모두 유리하거나, 한쪽만 1보다 크다.
 const obviousFraction = (a, b, c, d) => (a >= c && b <= d) || (a <= c && b >= d) || a > b !== c > d
 
-// 서로 배수가 아닌 두 배수. 같은 값이지만 모양이 다른 분수를 만들 때 쓴다.
-function unlikeMultipliers(rng, a, b) {
-  for (;;) {
-    const [j, k] = [rng.int(a, b), rng.int(a, b)]
-    if (j % k !== 0 && k % j !== 0) return [j, k]
-  }
-}
-
-function reducedPair(rng, a, b) {
-  const g = (x, y) => (y ? g(y, x % y) : x)
-  for (;;) {
-    const [p, q] = [rng.int(a, b), rng.int(a, b)]
-    if (p !== q && g(p, q) === 1) return [p, q]
-  }
-}
-
 // ---------- 대소 비교 ----------
+// 정답은 항상 > 또는 <. 두 값의 차이를 정해 놓고 만들므로 같은 값은 나오지 않는다.
 
 function frac(rng, target) {
-  let a, b, c, d
-  if (rng.chance(TIE_RATE)) {
-    const [p, q] = reducedPair(rng, 7, 59)
-    const [j, k] = unlikeMultipliers(rng, 6, 48)
-    ;[a, b, c, d] = [p * j, q * j, p * k, q * k]
-  } else {
-    b = Math.round(rng.log(280, 70000))
-    a = Math.round(b * rng.log(0.08, 2.2))
-    d = Math.round(b * scaleFactor(rng, 1.12, 3.2))
-    c = Math.round(((d * a) / b) * (1 + rng.sign() * target * rng.real(0.8, 1.25)))
-    if (Math.min(a, c) < 40 || Math.min(b, d) < 100) return null
-    if (!inRange(relativeGap(a / b, c / d), target)) return null
-  }
+  const b = Math.round(rng.log(280, 70000))
+  const a = Math.round(b * rng.log(0.08, 2.2))
+  const d = Math.round(b * scaleFactor(rng, 1.12, 3.2))
+  const c = Math.round(((d * a) / b) * nudge(rng, target))
+  if (Math.min(a, c) < 40 || Math.min(b, d) < 100) return null
+  if (!inRange(relativeGap(a / b, c / d), target)) return null
   if (obviousFraction(a, b, c, d)) return null
   if (digitsNeeded(fractionBounds(a, b), fractionBounds(c, d)) < 2) return null
   return { left: fracExpr(a, b), right: fracExpr(c, d), data: { a, b, c, d } }
 }
 
 function mul(rng, target) {
-  let a, b, c, d
-  if (rng.chance(TIE_RATE)) {
-    // (p·q)×(r·s) = (p·r)×(q·s)
-    const [q, r] = unlikeMultipliers(rng, 12, 48)
-    const [p, s] = [rng.int(23, 97), rng.int(11, 39)]
-    ;[a, b, c, d] = [p * q, (r * s) / 10, p * r, (q * s) / 10]
-    if (b < 10 || d < 10 || b >= 100 || d >= 100) return null
-  } else {
-    a = Math.round(rng.log(700, 60000))
-    b = round1(rng.log(11, 98))
-    c = Math.round(a * scaleFactor(rng, 1.06, 2.6))
-    d = round1(((a * b) / c) * (1 + rng.sign() * target * rng.real(0.8, 1.25)))
-    if (c < 300 || d < 10 || d >= 100) return null
-    if (!inRange(relativeGap(a * b, c * d), target)) return null
-  }
+  const a = Math.round(rng.log(700, 60000))
+  const b = round1(rng.log(11, 98))
+  const c = Math.round(a * scaleFactor(rng, 1.06, 2.6))
+  const d = round1(((a * b) / c) * nudge(rng, target))
+  if (c < 300 || d < 10 || d >= 100) return null
+  if (!inRange(relativeGap(a * b, c * d), target)) return null
   if ((a >= c && b >= d) || (a <= c && b <= d)) return null
   if (digitsNeeded(productBounds(a, b), productBounds(c, d)) < 2) return null
   const expr = (x, y) => `${fmt(x)} \\times ${fmt(y, 1)}`
@@ -100,67 +72,40 @@ function terms(rng, n, top) {
   return out
 }
 
+// 반올림하지 않은 기준값. digitsNeeded에 넘길 때 쓴다.
+const exactly = (v) => () => [v, v]
+
 const placeOf = (x) => 10 ** Math.floor(Math.log10(x) + 1e-12)
 
-function sum(rng, target, level) {
+// 여러 항의 합 vs 한 수
+function sum(rng, target) {
   const top = Math.round(rng.log(700, 5200) * rng.pick([1, 1, 1, 10]))
-  const order = (xs) => (rng.chance(0.6) ? [...xs].sort((x, y) => y - x) : rng.shuffle(xs))
-  const tie = rng.chance(TIE_RATE)
-  const move = tie ? 1 : 1 + rng.sign() * target * rng.real(0.8, 1.25)
-  let left, right
+  const drawn = terms(rng, rng.int(...SUM_TERMS), top)
+  const xs = rng.chance(0.6) ? drawn.sort((x, y) => y - x) : rng.shuffle(drawn)
+  const exact = total(xs) * nudge(rng, target)
+  const unit = rng.chance(0.5) ? placeOf(exact) / 100 : 1
+  const goal = Math.round(exact / unit) * unit
 
-  if (rng.chance(0.75)) {
-    // 여러 항의 합 vs 한 수
-    left = order(terms(rng, rng.int(6, level < 4 ? 8 : 10), top))
-    const exact = total(left) * move
-    const unit = rng.chance(0.5) ? placeOf(exact) / 100 : 1
-    right = [tie ? total(left) : Math.round(exact / unit) * unit]
-  } else {
-    // 합 vs 합
-    left = terms(rng, rng.int(4, 6), top)
-    right = terms(rng, rng.int(4, 6), Math.round(top * scaleFactor(rng, 1.05, 1.5)))
-    const scale = (total(left) * move) / total(right)
-    right = right.map((x) => Math.round(x * scale))
-    if (tie) right[0] += total(left) - total(right)
-    if (Math.min(...right) < 50) return null
-    // 큰 순서로 짝지었을 때 한쪽이 전부 크면 더할 필요가 없다.
-    const [x, y] = [left, right].map((xs) => [...xs].sort((p, q) => q - p))
-    const covers = (big, small) => small.every((v, i) => (big[i] ?? 0) >= v)
-    if (covers(x, y) || covers(y, x)) return null
-    ;[left, right] = [order(left), order(right)]
-  }
-
-  if (!tie && !inRange(relativeGap(total(left), total(right)), target)) return null
-  const place = placeOf(Math.max(...left, ...(right.length > 1 ? right : [0])))
-  const bounds = (xs) => (k) =>
-    xs.length === 1 ? [xs[0], xs[0]] : sumBounds(xs, place / 10 ** (k - 1))
-  if (digitsNeeded(bounds(left), bounds(right)) < 2) return null
-  if (rng.chance(0.3)) [left, right] = [right, left]
-  const expr = (xs) => xs.map((x) => fmt(x)).join(" + ")
+  if (!inRange(relativeGap(total(xs), goal), target)) return null
+  const place = placeOf(top)
+  if (digitsNeeded((k) => sumBounds(xs, place / 10 ** (k - 1)), exactly(goal)) < 2) return null
+  const [left, right] = rng.chance(0.3) ? [[goal], xs] : [xs, [goal]]
+  const expr = (list) => list.map((x) => fmt(x)).join(" + ")
   return { left: expr(left), right: expr(right), data: { left, right } }
 }
 
 function growth(rng, target) {
   const down = rng.chance(0.2)
   const dir = down ? -1 : 1
-  let x1, x2, y1, y2
-  if (rng.chance(TIE_RATE)) {
-    const q = rng.int(17, 60)
-    const p = q + dir * rng.int(3, Math.floor(q * 0.6))
-    const [j, k] = unlikeMultipliers(rng, 6, 48)
-    ;[x1, x2, y1, y2] = [q * j, p * j, q * k, p * k]
-  } else {
-    const r1 = rng.log(0.06, down ? 0.6 : 1.1)
-    const r2 = r1 * (1 + rng.sign() * target * rng.real(0.8, 1.25))
-    x1 = Math.round(rng.log(150, 40000))
-    y1 = Math.round(x1 * scaleFactor(rng, 1.12, 3.2))
-    x2 = Math.round(x1 * (1 + dir * r1))
-    y2 = Math.round(y1 * (1 + dir * r2))
-    if (Math.min(x1, x2, y1, y2) < 100) return null
-    const rate = (from, to) => Math.abs(to - from) / from
-    if (!inRange(relativeGap(rate(x1, x2), rate(y1, y2)), target)) return null
-  }
+  const r1 = rng.log(0.06, down ? 0.6 : 1.1)
+  const r2 = r1 * nudge(rng, target)
+  const x1 = Math.round(rng.log(150, 40000))
+  const y1 = Math.round(x1 * scaleFactor(rng, 1.12, 3.2))
+  const x2 = Math.round(x1 * (1 + dir * r1))
+  const y2 = Math.round(y1 * (1 + dir * r2))
+  if (Math.min(x1, x2, y1, y2) < 100) return null
   const [dx, dy] = [Math.abs(x2 - x1), Math.abs(y2 - y1)]
+  if (!inRange(relativeGap(dx / x1, dy / y1), target)) return null
   if (obviousFraction(dx, x1, dy, y1)) return null
   if (digitsNeeded(fractionBounds(dx, x1), fractionBounds(dy, y1)) < 2) return null
   const rateExpr = (from, to) =>
@@ -183,19 +128,14 @@ function growth(rng, target) {
 
 const PERCENTS = [15, 20, 25, 30, 35, 40, 45, 55, 60, 65, 70, 75, 80, 90, 110, 120, 130, 150]
 
-// 두 항의 곱/몫이 앞 한 자리로 갈리는지는 fractionBounds로 본다. 기준값은 정확한 수.
-const exactly = (v) => () => [v, v]
-
 const mixedTemplates = {
   // a/b vs 기준값
-  threshold(rng, target, tie) {
+  threshold(rng, target) {
     const pct = rng.pick(PERCENTS)
-    const b = tie ? 20 * rng.int(17, 900) : Math.round(rng.log(280, 90000))
-    const a = tie
-      ? (b * pct) / 100
-      : Math.round((b * pct * (1 + rng.sign() * target * rng.real(0.8, 1.25))) / 100)
+    const b = Math.round(rng.log(280, 90000))
+    const a = Math.round((b * pct * nudge(rng, target)) / 100)
     if (a < 40 || a > b !== pct > 100) return null
-    if (!tie && !inRange(relativeGap(a / b, pct / 100), target)) return null
+    if (!inRange(relativeGap(a / b, pct / 100), target)) return null
     if (digitsNeeded(fractionBounds(a, b), exactly(pct / 100)) < 2) return null
     const asPercent = rng.chance(0.5)
     return {
@@ -206,13 +146,13 @@ const mixedTemplates = {
   },
 
   // (y/x - 1) × 100 vs 기준 증가율
-  growthRate(rng, target, tie) {
+  growthRate(rng, target) {
     const pct = rng.pick([5, 8, 12, 15, 20, 25, 30, 40, 60])
-    const x = tie ? 100 * rng.int(4, 400) : Math.round(rng.log(280, 90000))
-    const rate = (pct / 100) * (tie ? 1 : 1 + rng.sign() * target * rng.real(0.8, 1.25))
+    const x = Math.round(rng.log(280, 90000))
+    const rate = (pct / 100) * nudge(rng, target)
     const y = Math.round(x * (1 + rate))
     const real = (y - x) / x
-    if (!tie && !inRange(relativeGap(real, pct / 100), target)) return null
+    if (!inRange(relativeGap(real, pct / 100), target)) return null
     if (digitsNeeded(fractionBounds(y - x, x), exactly(pct / 100)) < 2) return null
     return {
       left: `(${fracExpr(y, x)} - 1) \\times 100`,
@@ -222,12 +162,10 @@ const mixedTemplates = {
   },
 
   // a / (a + b + c) vs 기준 비중
-  share(rng, target, tie) {
+  share(rng, target) {
     const pct = rng.pick([15, 20, 25, 30, 35, 40, 45, 55, 60])
-    const whole = tie ? 20 * rng.int(40, 2500) : Math.round(rng.log(900, 90000))
-    const part = tie
-      ? (whole * pct) / 100
-      : Math.round((whole * pct * (1 + rng.sign() * target * rng.real(0.8, 1.25))) / 100)
+    const whole = Math.round(rng.log(900, 90000))
+    const part = Math.round((whole * pct * nudge(rng, target)) / 100)
     const rest = whole - part
     const n = rng.int(2, 3)
     const cuts = [rng.real(0.25, 0.7), rng.real(0.3, 0.7)]
@@ -236,7 +174,7 @@ const mixedTemplates = {
       n === 2 ? [second, rest - second] : [second, Math.round((rest - second) * cuts[1])]
     if (n === 3) others.push(rest - second - others[1])
     if (Math.min(part, ...others) < 40) return null
-    if (!tie && !inRange(relativeGap(part / whole, pct / 100), target)) return null
+    if (!inRange(relativeGap(part / whole, pct / 100), target)) return null
     if (digitsNeeded(fractionBounds(part, whole), exactly(pct / 100)) < 2) return null
     const den = rng.shuffle([part, ...others])
     return {
@@ -247,7 +185,7 @@ const mixedTemplates = {
   },
 
   // 가중평균 vs 기준값. 차이는 "편차끼리 상쇄되고 남는 비율"로 잰다.
-  average(rng, target, tie) {
+  average(rng, target) {
     const base = rng.pick([5, 40, 60, 70, 75, 80])
     const unit = base === 5 ? 0.01 : 0.1
     const n = rng.int(2, 3)
@@ -257,13 +195,13 @@ const mixedTemplates = {
     const known = total(weights.slice(0, -1).map((w, i) => w * devs[i]))
     const spread = total(weights.slice(0, -1).map((w, i) => w * Math.abs(devs[i])))
     const last = weights[n - 1]
-    const want = tie ? 0 : rng.sign() * balance * (spread + Math.abs(known))
+    const want = rng.sign() * balance * (spread + Math.abs(known))
     devs[n - 1] = Math.round((want - known) / last)
     if (devs.some((d) => d === 0 || Math.abs(d * unit) > base * 0.22)) return null
     if (devs.every((d) => d > 0) || devs.every((d) => d < 0)) return null
     const net = total(weights.map((w, i) => w * devs[i]))
     const real = Math.abs(net) / total(weights.map((w, i) => w * Math.abs(devs[i])))
-    if (tie ? net !== 0 : real < balance * 0.7 || real > balance * 1.3) return null
+    if (real < balance * 0.7 || real > balance * 1.3) return null
     const decimals = base === 5 ? 2 : 1
     const values = devs.map((d) => Number((base + d * unit).toFixed(decimals)))
     const num = values.map((v, i) => `${fmt(v, decimals)} \\times ${fmt(weights[i])}`).join(" + ")
@@ -275,22 +213,14 @@ const mixedTemplates = {
   },
 
   // 전체 × (부분/전체) vs 기준 수
-  portion(rng, target, tie) {
-    let size, a, b, goal
-    if (tie) {
-      const [u, v] = unlikeMultipliers(rng, 13, 60)
-      const [s, t] = [rng.int(20, 90), rng.int(7, 40)]
-      ;[size, a, b, goal] = [u * s, v * t, u * v, s * t]
-      if (a >= b) return null
-    } else {
-      size = Math.round(rng.log(300, 20000))
-      b = Math.round(rng.log(280, 9000))
-      a = Math.round(b * rng.real(0.12, 0.85))
-      const raw = ((size * a) / b) * (1 + rng.sign() * target * rng.real(0.8, 1.25))
-      const step = placeOf(raw) / 10
-      goal = Math.round(raw / step) * step
-      if (!inRange(relativeGap((size * a) / b, goal), target)) return null
-    }
+  portion(rng, target) {
+    const size = Math.round(rng.log(300, 20000))
+    const b = Math.round(rng.log(280, 9000))
+    const a = Math.round(b * rng.real(0.12, 0.85))
+    const raw = ((size * a) / b) * nudge(rng, target)
+    const step = placeOf(raw) / 10
+    const goal = Math.round(raw / step) * step
+    if (!inRange(relativeGap((size * a) / b, goal), target)) return null
     if (goal < 20 || digitsNeeded(fractionBounds(a, b), fractionBounds(goal, size)) < 2) return null
     return {
       left: `${fmt(size)} \\times ${fracExpr(a, b)}`,
@@ -300,23 +230,14 @@ const mixedTemplates = {
   },
 
   // (a/b) ÷ (c/d) vs 배수
-  ratio(rng, target, tie) {
+  ratio(rng, target) {
     const times = rng.pick([1.2, 1.5, 2, 2.5, 3])
-    let a, b, c, d
-    if (tie) {
-      const [p, q] = reducedPair(rng, 7, 40)
-      const [j, k] = unlikeMultipliers(rng, 5, 30)
-      ;[c, d, a, b] = [p * j, q * j, p * k * times, q * k]
-      if (!Number.isInteger(a)) return null
-    } else {
-      b = Math.round(rng.log(280, 40000))
-      d = Math.round(b * scaleFactor(rng, 1.12, 4))
-      c = Math.round(d * rng.real(0.05, 0.45))
-      const move = 1 + rng.sign() * target * rng.real(0.8, 1.25)
-      a = Math.round(((b * c) / d) * times * move)
-      if (Math.min(a, c) < 40) return null
-      if (!inRange(relativeGap(a / b / (c / d), times), target)) return null
-    }
+    const b = Math.round(rng.log(280, 40000))
+    const d = Math.round(b * scaleFactor(rng, 1.12, 4))
+    const c = Math.round(d * rng.real(0.05, 0.45))
+    const a = Math.round(((b * c) / d) * times * nudge(rng, target))
+    if (Math.min(a, c) < 40) return null
+    if (!inRange(relativeGap(a / b / (c / d), times), target)) return null
     const scaled = (k) => fractionBounds(c, d)(k).map((x) => x * times)
     if (digitsNeeded(fractionBounds(a, b), scaled) < 2) return null
     return {
@@ -329,7 +250,7 @@ const mixedTemplates = {
 
 function mixed(rng, target) {
   const make = mixedTemplates[rng.pick(Object.keys(mixedTemplates))]
-  const made = make(rng, target, rng.chance(TIE_RATE))
+  const made = make(rng, target)
   if (!made) return null
   // 기준값이 항상 오른쪽에 있지 않도록 가끔 좌우를 바꾼다.
   return rng.chance(0.3) ? { ...made, left: made.right, right: made.left } : made

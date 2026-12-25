@@ -12,7 +12,7 @@ import {
   sumBounds,
 } from "./number.js"
 import { GROUPS, KINDS, START, gapForLevel, updateSkill } from "./kinds.js"
-import { generate, isCorrect, numberedSet, solve, solveOrder } from "./generate.js"
+import { SUM_TERMS, generate, isCorrect, numberedSet, solve, solveOrder } from "./generate.js"
 import { explain } from "./explain.js"
 import { examSet, examSetCount, nearLevel, parseExam, restoreProblem } from "./exam.js"
 
@@ -84,7 +84,12 @@ test("대소 비교: 정답이 별도 검산과 일치하고, 화면 숫자와 d
       for (const p of many(kind, level, 400)) {
         assert.equal(p.answer, relation(floatValue(p.left), floatValue(p.right)), p.id)
         assert.ok(isCorrect(p, p.answer))
+        assert.match(p.answer, /^[<>]$/, p.id)
         if (kind === "sum") {
+          const [one, many] = [p.left, p.right]
+            .map((expr) => expr.split(" + ").length)
+            .sort((x, y) => x - y)
+          assert.ok(one === 1 && many >= SUM_TERMS[0] && many <= 6, `${p.id} ${one} vs ${many}`)
           const add = (xs) => xs.reduce((s, x) => s + x, 0)
           assert.equal(p.answer, relation(add(p.data.left), add(p.data.right)), p.id)
         }
@@ -143,7 +148,6 @@ test("난이도: 두 값의 차이가 레벨을 따르고 뻔한 문제가 없�
     const target = gapForLevel(level)
     for (const kind of ["frac", "mul", "sum", "growth", "max"])
       for (const p of many(kind, level, 300)) {
-        if (p.answer === "=") continue
         const v = p.items
           ? p.items.map(floatValue).sort((a, b) => b - a)
           : [p.left, p.right].map(floatValue)
@@ -164,15 +168,12 @@ test("찍기 방지: 정답이 치우치지 않고, 겉모습 단서로는 맞�
   const rate = (list, f) => list.filter(f).length / list.length
   for (const kind of kindsOf("compare")) {
     const list = LEVELS.flatMap((level) => many(kind, level, 800))
-    const ties = rate(list, (p) => p.answer === "=")
-    assert.ok(ties > 0.015 && ties < 0.1, `${kind} '=' ${ties}`)
-    const rest = list.filter((p) => p.answer !== "=")
-    const gt = rate(rest, (p) => p.answer === ">")
+    const gt = rate(list, (p) => p.answer === ">")
     assert.ok(gt > 0.44 && gt < 0.56, `${kind} '>' ${gt}`)
     if (["frac", "mul", "growth"].includes(kind)) {
       const first = (p) =>
         kind === "growth" ? p.data.rows[0][0] - p.data.rows[1][0] : p.data.a - p.data.c
-      const cue = rate(rest, (p) => (first(p) > 0 ? ">" : "<") === p.answer)
+      const cue = rate(list, (p) => (first(p) > 0 ? ">" : "<") === p.answer)
       assert.ok(cue > 0.44 && cue < 0.56, `${kind} 큰 수 단서 ${cue}`)
     }
   }
@@ -191,9 +192,7 @@ test("해설의 결론이 정답과 일치한다", () => {
         assert.equal(tips.length, 1, p.id)
         const text = tips[0]
         assert.ok(!/NaN|undefined|Infinity/.test(text), `${p.id} ${text}`)
-        if (p.answer === "=") {
-          assert.match(text, /같습니다|정확히/, `${p.id} ${text}`)
-        } else if (["frac", "mul", "sum"].includes(kind)) {
+        if (["frac", "mul", "sum"].includes(kind)) {
           if (!text.includes("끝자리까지"))
             assert.match(
               text,
@@ -225,7 +224,6 @@ test("해설에 적힌 증가율·배율의 대소가 결론과 같은 방향이
   const value = (s) => Number(s.replace("−", "-").replace(/[+%배]/g, ""))
   for (const level of LEVELS)
     for (const p of many("frac", level, 500)) {
-      if (p.answer === "=") continue
       const text = explain(p, "compare").tips[0]
       const [, den, num] = text.match(/\(([^)]+)\), 분자 \S+ \(([^)]+)\)/)
       const flow = text.startsWith("왼쪽→오른쪽") ? 1 : -1
@@ -336,6 +334,25 @@ test("예전 버전의 오답 기록을 현재 형식으로 바꾼다", () => {
   assert.equal(convert({ id: "prob1019-max-4", type: "max_selection" }).kind, "max")
   assert.equal(convert({ id: "zzz", type: "unknown" }), null)
   for (const p of [div, mul, growth, order, table]) explain(p, KINDS[p.kind].group)
+  // 지금은 내지 않는 문제는 복습에서 뺀다.
+  const sum = (left, right) => {
+    const [l, r] = [left, right].map((xs) => xs.join(" + "))
+    return {
+      id: "g:sum",
+      kind: "sum",
+      left: l,
+      right: r,
+      data: { left, right },
+      answer: relationOf(l, r),
+    }
+  }
+  const six = sum([900, 800, 700, 600, 500, 400], [3800])
+  assert.equal(convert(six), six)
+  assert.equal(convert(sum([900, 800, 700, 600, 500, 400, 300], [4100])), null)
+  assert.equal(convert(sum([900, 800, 700], [850, 760, 710])), null)
+  assert.equal(convert(sum([900, 800, 700, 600], [3000])), null)
+  const tie = { left_expr: "200/400", right_expr: "300/600" }
+  assert.equal(convert({ id: "div-1-9", type: "division_comparison", detail: tie }), null)
   const fresh = generate("sum", 4, "keep")
   assert.equal(convert(fresh), fresh)
   assert.deepEqual(solve(fresh), fresh.answer)
