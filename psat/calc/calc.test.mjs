@@ -12,7 +12,15 @@ import {
   sumBounds,
 } from "./number.js"
 import { GROUPS, KINDS, START, gapForLevel, updateSkill } from "./kinds.js"
-import { SUM_TERMS, generate, isCorrect, numberedSet, solve, solveOrder } from "./generate.js"
+import {
+  SUM_TERMS,
+  generate,
+  isCorrect,
+  numberedSet,
+  solve,
+  solveOrder,
+  wavgBalance,
+} from "./generate.js"
 import { explain } from "./explain.js"
 import { examSet, examSetCount, nearLevel, parseExam, restoreProblem } from "./exam.js"
 
@@ -99,6 +107,34 @@ test("대소 비교: 정답이 별도 검산과 일치하고, 화면 숫자와 d
           assert.equal(p.answer, relation(Math.abs(x2 / x1 - 1), Math.abs(y2 / y1 - 1)), p.id)
         }
       }
+})
+
+test("가중 평균: 화면 숫자와 data가 같고, 기준값 양쪽에 값이 섞여 있으며, 상쇄 정도가 레벨을 따른다", () => {
+  const add = (xs) => xs.reduce((s, x) => s + x, 0)
+  for (const level of LEVELS) {
+    const balance = wavgBalance(gapForLevel(level))
+    for (const p of many("wavg", level, 400)) {
+      const { values, weights, base, decimals } = p.data
+      const [expr, plain] = p.left.includes("frac") ? [p.left, p.right] : [p.right, p.left]
+      const num = values.map((v, i) => `${v.toFixed(decimals)} \\times ${weights[i]}`).join(" + ")
+      assert.equal(expr, `\\frac{${num}}{${weights.join(" + ")}}`, p.id)
+      assert.equal(plain, String(base), p.id)
+      assert.deepEqual([values.length, weights.length], [2, 2], p.id)
+      // 편차를 정수(표시 단위)로 바꿔 오차 없이 계산한다.
+      const devs = values.map((v) => Math.round((v - base) * 10 ** decimals))
+      assert.ok(devs.some((d) => d > 0) && devs.some((d) => d < 0), p.id)
+      const net = add(devs.map((d, i) => d * weights[i]))
+      const left = Math.abs(net) / add(devs.map((d, i) => Math.abs(d) * weights[i]))
+      assert.ok(left >= balance * 0.69 && left <= balance * 1.31, `${p.id} ${left} / ${balance}`)
+      const averageBigger = (p.answer === ">") === (expr === p.left)
+      assert.equal(net > 0, averageBigger, p.id)
+    }
+  }
+  // 기준값·혼합식에서는 가중 평균이 더 나오지 않는다.
+  const templates = new Set(
+    LEVELS.flatMap((level) => many("mixed", level, 400)).map((p) => p.data.t),
+  )
+  assert.deepEqual([...templates].sort(), ["growthRate", "portion", "ratio", "share", "threshold"])
 })
 
 test("최댓값·순서·추이: 정답이 별도 검산과 일치하고 동점이 없다", () => {
@@ -242,6 +278,19 @@ test("10_19 세트: 170문항의 정답이 원본과 일치하고 17세트로 �
     explain(p, KINDS[p.kind].group)
     for (const expr of p.items ?? [p.left, p.right]) renderMath(expr)
   })
+  // 가중 평균 꼴인 16번만 '가중 평균'으로 분류되고 어림산 해설이 붙는다.
+  const averages = exam.filter((p) => p.kind === "wavg")
+  assert.deepEqual(
+    averages.map((p) => p.id),
+    ["prob1019-compare-16"],
+  )
+  assert.deepEqual(averages[0].data, {
+    values: [5.49, 4.21, 4.46],
+    weights: [176, 76, 204],
+    base: 5,
+    decimals: 2,
+  })
+  assert.match(explain(averages[0], "compare").tips[0], /평균은 5보다 작습니다\.$/)
   assert.equal(examSetCount(exam), 17)
   assert.equal(examSet(exam, 17).length, 10)
   for (const level of [1, 3, 5, 7])
@@ -361,6 +410,32 @@ test("예전 버전의 오답 기록을 현재 형식으로 바꾼다", () => {
   const [half, third, same] = ["\\frac{200}{400}", "\\frac{100}{300}", "\\frac{300}{600}"]
   assert.equal(convert(trend(half, third, same)).answer, "-+")
   assert.equal(convert(trend(half, same, third)), null)
+  // 가중 평균이 기준값·혼합식의 한 틀이던 때 저장된 오답은 '가중 평균' 유형으로 옮긴다.
+  const oldAverage = {
+    id: "g:mixed:5:old",
+    subject: "calc",
+    kind: "mixed",
+    level: 5,
+    left: "\\frac{72.3 \\times 81 + 67.0 \\times 76}{81 + 76}",
+    right: "70",
+    data: { t: "average", values: [72.3, 67], weights: [81, 76], base: 70, decimals: 1 },
+    answer: "<",
+  }
+  const moved = convert(oldAverage)
+  assert.deepEqual([moved.kind, moved.answer, moved.id], ["wavg", "<", oldAverage.id])
+  assert.match(explain(moved, KINDS[moved.kind].group).tips[0], /평균은 70보다 작습니다\.$/)
+  // 값이 세 개인 가중 평균은 이제 내지 않으므로 복습에서 뺀다.
+  const three = {
+    ...oldAverage,
+    left: "\\frac{72.3 \\times 81 + 67.0 \\times 76 + 69.0 \\times 40}{81 + 76 + 40}",
+    data: { ...oldAverage.data, values: [72.3, 67, 69], weights: [81, 76, 40] },
+  }
+  assert.equal(convert(three), null)
+  assert.equal(convert({ ...three, kind: "wavg" }), null)
+  const exam16 = exam.find((p) => p.id === "prob1019-compare-16")
+  assert.equal(convert(exam16), exam16)
+  const oldShare = generate("mixed", 5, "keep")
+  assert.equal(convert(oldShare), oldShare)
   const fresh = generate("sum", 4, "keep")
   assert.equal(convert(fresh), fresh)
   assert.deepEqual(solve(fresh), fresh.answer)

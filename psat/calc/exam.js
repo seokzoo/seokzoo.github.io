@@ -1,5 +1,5 @@
 // 10_19 기출/연습 세트(10_19_prob.json)와, 예전 버전에서 저장된 오답을 현재 문제 형식으로 바꾼다.
-import { SUM_TERMS, solve } from "./generate.js"
+import { SUM_TERMS, WAVG_VALUES, solve } from "./generate.js"
 import { KINDS, gapForLevel } from "./kinds.js"
 import { formatNumber as fmt, fracExpr, relativeGap, valueOf } from "./number.js"
 
@@ -30,16 +30,41 @@ const SOURCES = [
   },
 ]
 
+const toNum = (text) => Number(text.replace(/,/g, ""))
+
+// (값 × 가중치의 합) / (가중치의 합) vs 한 수 꼴이면 가중 평균의 data를 돌려준다.
+function weightedAverage(left, right) {
+  const m = /^\\frac\{([^{}]+)\}\{([^{}]+)\}$/.exec(left)
+  if (!m || !/^[\d.]+$/.test(right)) return null
+  const pairs = m[1].split(" + ").map((term) => term.split(" \\times "))
+  const weights = m[2].split(" + ").map(toNum)
+  const matches =
+    pairs.length >= 2 &&
+    pairs.length === weights.length &&
+    pairs.every((pair, i) => pair.length === 2 && toNum(pair[1]) === weights[i])
+  if (!matches || [...pairs.flat().map(toNum), ...weights].some(Number.isNaN)) return null
+  const decimals = Math.max(...pairs.map(([v]) => v.split(".")[1]?.length ?? 0))
+  return { values: pairs.map(([v]) => toNum(v)), weights, base: Number(right), decimals }
+}
+
+// 부등호 비교 가운데 가중 평균 꼴은 '가중 평균' 유형으로 분류한다.
+function classify(problem) {
+  if (problem.kind !== "mixed") return problem
+  const { left, right } = problem
+  const data = weightedAverage(left, right) ?? weightedAverage(right, left)
+  return data ? { ...problem, kind: "wavg", data } : problem
+}
+
 export function parseExam(raw) {
   return SOURCES.flatMap(({ key, tag, kind, fields }) =>
     raw[key].problems.map((item) => {
-      const problem = {
+      const problem = classify({
         id: `prob1019-${tag}-${item.id}`,
         subject: "calc",
         kind,
         level: null,
         ...fields(item.problem),
-      }
+      })
       return { ...problem, answer: solve(problem) }
     }),
   )
@@ -98,9 +123,11 @@ const legacyTable = ({ detail }) => ({
   },
 })
 
-// 지금은 내지 않는 문제: '='가 정답에 들어가는 대소 비교·증감 추이, 합끼리 비교하거나 항이 너무 많은 다항 덧셈
-function isRetired({ kind, answer, data }) {
+// 지금은 내지 않는 문제: '='가 정답에 들어가는 대소 비교·증감 추이, 합끼리 비교하거나 항이 너무 많은 다항 덧셈,
+// 값이 셋 이상인 가중 평균(10_19 문제는 원본 그대로 둔다)
+function isRetired({ id, kind, answer, data }) {
   if (["compare", "trend"].includes(KINDS[kind].group) && answer.includes("=")) return true
+  if (kind === "wavg") return id.startsWith("g:") && data.values.length > WAVG_VALUES
   if (kind !== "sum") return false
   const [one, many] = [data.left.length, data.right.length].sort((x, y) => x - y)
   return one > 1 || many > SUM_TERMS[1]
@@ -112,8 +139,12 @@ export function restoreProblem(stored, examProblems) {
   return problem && !isRetired(problem) ? problem : null
 }
 
+// 예전에는 가중 평균이 기준값·혼합식(mixed)의 한 틀이었다.
+const wasAverage = ({ kind, data }) => kind === "mixed" && data?.t === "average"
+
 function convertStored(stored, examProblems) {
   if (!stored) return null
+  if (wasAverage(stored)) return { ...stored, kind: "wavg" }
   if (stored.kind) return stored
   const exam = examProblems.find((p) => p.id === stored.id)
   if (exam) return exam

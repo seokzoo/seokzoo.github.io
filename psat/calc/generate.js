@@ -21,6 +21,7 @@ import {
 import { GROUPS, KINDS, gapForLevel, roundLevel } from "./kinds.js"
 
 export const SUM_TERMS = [4, 6] // 다항 덧셈의 항 수(최소, 최대)
+export const WAVG_VALUES = 2 // 가중 평균에 들어가는 값의 수
 const MAX_TRIES = 20000
 
 const inRange = (gap, target) => gap >= target * 0.8 && gap <= target * 1.25
@@ -64,6 +65,13 @@ function mul(rng, target) {
   const expr = (x, y) => `${fmt(x)} \\times ${fmt(y, 1)}`
   return { left: expr(a, b), right: expr(c, d), data: { a, b, c, d } }
 }
+
+// 가중 평균의 난이도: 기준값과의 편차를 가중합했을 때 상쇄되지 않고 남는 비율
+export const wavgBalance = (target) => Math.min(0.5, target * 4)
+
+// 기준값이 항상 오른쪽에 있지 않도록 가끔 좌우를 바꾼다.
+const baseOnEitherSide = (rng, made) =>
+  rng.chance(0.3) ? { ...made, left: made.right, right: made.left } : made
 
 // 큰 항 몇 개와 작은 항 여러 개. 실제 표의 구성비처럼 고르지 않게 만든다.
 function terms(rng, n, top) {
@@ -121,6 +129,35 @@ function growth(rng, target) {
       down,
     },
   }
+}
+
+// 값 두 개의 가중 평균 vs 기준값. 차이는 "편차끼리 상쇄되고 남는 비율"로 잰다.
+// 두 값이 모두 기준값의 한쪽에 있으면 계산이 필요 없으므로 버린다.
+function wavg(rng, target) {
+  const base = rng.pick([5, 40, 60, 70, 75, 80])
+  const unit = base === 5 ? 0.01 : 0.1
+  const n = WAVG_VALUES
+  const weights = Array.from({ length: n }, () => Math.round(rng.log(20, 420)))
+  const devs = weights.map(() => Math.round((rng.real(0.03, 0.16) * base) / unit) * rng.sign())
+  const balance = wavgBalance(target)
+  const known = total(weights.slice(0, -1).map((w, i) => w * devs[i]))
+  const spread = total(weights.slice(0, -1).map((w, i) => w * Math.abs(devs[i])))
+  const last = weights[n - 1]
+  const want = rng.sign() * balance * (spread + Math.abs(known))
+  devs[n - 1] = Math.round((want - known) / last)
+  if (devs.some((d) => d === 0 || Math.abs(d * unit) > base * 0.22)) return null
+  if (devs.every((d) => d > 0) || devs.every((d) => d < 0)) return null
+  const net = total(weights.map((w, i) => w * devs[i]))
+  const real = Math.abs(net) / total(weights.map((w, i) => w * Math.abs(devs[i])))
+  if (real < balance * 0.7 || real > balance * 1.3) return null
+  const decimals = base === 5 ? 2 : 1
+  const values = devs.map((d) => Number((base + d * unit).toFixed(decimals)))
+  const num = values.map((v, i) => `${fmt(v, decimals)} \\times ${fmt(weights[i])}`).join(" + ")
+  return baseOnEitherSide(rng, {
+    left: `\\frac{${num}}{${weights.map((w) => fmt(w)).join(" + ")}}`,
+    right: String(base),
+    data: { values, weights, base, decimals },
+  })
 }
 
 // ---------- 기준값·혼합식 ----------
@@ -184,34 +221,6 @@ const mixedTemplates = {
     }
   },
 
-  // 가중평균 vs 기준값. 차이는 "편차끼리 상쇄되고 남는 비율"로 잰다.
-  average(rng, target) {
-    const base = rng.pick([5, 40, 60, 70, 75, 80])
-    const unit = base === 5 ? 0.01 : 0.1
-    const n = rng.int(2, 3)
-    const weights = Array.from({ length: n }, () => Math.round(rng.log(20, 420)))
-    const devs = weights.map(() => Math.round((rng.real(0.03, 0.16) * base) / unit) * rng.sign())
-    const balance = Math.min(0.5, target * 4)
-    const known = total(weights.slice(0, -1).map((w, i) => w * devs[i]))
-    const spread = total(weights.slice(0, -1).map((w, i) => w * Math.abs(devs[i])))
-    const last = weights[n - 1]
-    const want = rng.sign() * balance * (spread + Math.abs(known))
-    devs[n - 1] = Math.round((want - known) / last)
-    if (devs.some((d) => d === 0 || Math.abs(d * unit) > base * 0.22)) return null
-    if (devs.every((d) => d > 0) || devs.every((d) => d < 0)) return null
-    const net = total(weights.map((w, i) => w * devs[i]))
-    const real = Math.abs(net) / total(weights.map((w, i) => w * Math.abs(devs[i])))
-    if (real < balance * 0.7 || real > balance * 1.3) return null
-    const decimals = base === 5 ? 2 : 1
-    const values = devs.map((d) => Number((base + d * unit).toFixed(decimals)))
-    const num = values.map((v, i) => `${fmt(v, decimals)} \\times ${fmt(weights[i])}`).join(" + ")
-    return {
-      left: `\\frac{${num}}{${weights.map((w) => fmt(w)).join(" + ")}}`,
-      right: String(base),
-      data: { t: "average", values, weights, base, decimals },
-    }
-  },
-
   // 전체 × (부분/전체) vs 기준 수
   portion(rng, target) {
     const size = Math.round(rng.log(300, 20000))
@@ -251,9 +260,7 @@ const mixedTemplates = {
 function mixed(rng, target) {
   const make = mixedTemplates[rng.pick(Object.keys(mixedTemplates))]
   const made = make(rng, target)
-  if (!made) return null
-  // 기준값이 항상 오른쪽에 있지 않도록 가끔 좌우를 바꾼다.
-  return rng.chance(0.3) ? { ...made, left: made.right, right: made.left } : made
+  return made && baseOnEitherSide(rng, made)
 }
 
 // ---------- 최댓값·순위 ----------
@@ -447,7 +454,7 @@ export function isCorrect(problem, response) {
 
 // ---------- 공개 함수 ----------
 
-const MAKERS = { frac, mul, sum, growth, mixed, max, order, trend, table }
+const MAKERS = { frac, mul, sum, growth, wavg, mixed, max, order, trend, table }
 
 export function generate(kind, level, seed) {
   const lv = roundLevel(level)

@@ -132,6 +132,17 @@ function thresholdTip({ a, b, pct }) {
   return `${how}인데 분자는 ${y}이므로 기준값보다 ${a > cut ? "큽니다" : "작습니다"}.`
 }
 
+// 평균을 직접 구하지 않고, 기준값과의 차이에 가중치를 곱해 더한 값의 부호만 본다.
+function averageTip({ values, weights, base, decimals }) {
+  const devs = values.map((v) => Number((v - base).toFixed(decimals)))
+  const signed = (v) => `${v < 0 ? "−" : "+"}${fmt(Math.abs(v))}`
+  const parts = devs.map((d, i) => `(${signed(d)}) × ${fmt(weights[i])}`).join(" + ")
+  const net = Number(total(devs.map((d, i) => d * weights[i])).toFixed(decimals))
+  const head = `기준 ${josa(base, "과", "와")}의 차이만 가중합합니다. ${parts} = ${net === 0 ? "0" : signed(net)}`
+  if (net === 0) return `${head}이므로 평균은 정확히 ${base}입니다.`
+  return `${head}이므로 평균은 ${base}보다 ${net > 0 ? "큽니다" : "작습니다"}.`
+}
+
 const mixedTips = {
   threshold: thresholdTip,
   growthRate({ x, y, pct }) {
@@ -148,15 +159,6 @@ const mixedTips = {
     const base = `분모의 합은 ${fmt(whole)}, 그 ${eun(`${pct}%`)} ${c}입니다.`
     if (same(cut, part)) return `${base} 분자와 정확히 같습니다.`
     return `${base} 분자가 ${p}이므로 비중은 ${pct}%보다 ${part > cut ? "큽니다" : "작습니다"}.`
-  },
-  average({ values, weights, base, decimals }) {
-    const devs = values.map((v) => Number((v - base).toFixed(decimals)))
-    const signed = (v) => `${v < 0 ? "−" : "+"}${fmt(Math.abs(v))}`
-    const parts = devs.map((d, i) => `(${signed(d)}) × ${fmt(weights[i])}`).join(" + ")
-    const net = Number(total(devs.map((d, i) => d * weights[i])).toFixed(decimals))
-    const head = `기준 ${base}과의 차이만 가중합합니다. ${parts} = ${net === 0 ? "0" : signed(net)}`
-    if (net === 0) return `${head}이므로 평균은 정확히 ${base}입니다.`
-    return `${head}이므로 평균은 ${base}보다 ${net > 0 ? "큽니다" : "작습니다"}.`
   },
   portion({ size, a, b, goal }) {
     const [x, y] = distinct((a / b) * 100, (goal / size) * 100, 1)
@@ -224,6 +226,8 @@ function explainCompare({ kind, left, right, data }) {
       return { ...base, tips: [productTip(data)] }
     case "sum":
       return { ...base, tips: [sumTip(data)] }
+    case "wavg":
+      return { ...base, tips: [averageTip(data)] }
     case "growth": {
       const [[x1, x2], [y1, y2]] = data.rows
       const words = data.down

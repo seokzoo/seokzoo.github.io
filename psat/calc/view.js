@@ -17,7 +17,7 @@ export const isDraftFull = ({ q, draft }) =>
 
 // ---------- 대소 비교 ----------
 
-const TERMS = { frac: "두 분수", mul: "두 곱", sum: "두 값", mixed: "두 값" }
+const TERMS = { frac: "두 분수", mul: "두 곱", sum: "두 값", wavg: "두 값", mixed: "두 값" }
 
 function growthTable({ rows, down }) {
   const cells = rows
