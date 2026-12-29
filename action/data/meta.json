@@ -1,6 +1,6 @@
 {
- "updatedAt": "2026-12-26T07:28:00Z",
- "lastDate": "2026-12-24",
+ "updatedAt": "2026-12-29T04:18:26Z",
+ "lastDate": "2026-12-28",
  "nfciLastObs": "2026-12-18",
  "sources": {
   "prices": "Yahoo Finance via yfinance (auto_adjust=True)",
