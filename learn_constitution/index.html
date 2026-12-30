@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>헌법 읽기 – 5급 공채 1차</title>
+<meta name="description" content="5급 공채 1차 헌법을 이야기와 판례, 움직이는 그림으로 처음부터 끝까지 읽는 교재">
+<meta name="theme-color" content="#f5f6f8" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#10141b" media="(prefers-color-scheme: dark)">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icons/icon-180.png">
+<link rel="manifest" href="manifest.json">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="헌법 읽기">
+<link rel="stylesheet" href="style.css">
+<script>try { const t = JSON.parse(localStorage.getItem("learn_constitution.v1"))?.theme; if (t) document.documentElement.dataset.theme = t } catch {}</script>
+<script type="module" src="app.js"></script>
+</head>
+<body>
+<a class="skip" href="#app">본문으로 건너뛰기</a>
+<header class="site">
+  <a class="brand" href="#/">헌법 읽기</a>
+  <nav aria-label="주 메뉴">
+    <a href="#/" data-nav="home">차례</a>
+    <a href="#/articles" data-nav="articles">조문</a>
+    <a href="#/cases" data-nav="cases">판례</a>
+    <button type="button" id="open-search">찾기 <kbd>/</kbd></button>
+  </nav>
+</header>
+<main id="app" tabindex="-1"><p class="loading">불러오는 중…</p></main>
+<dialog id="search" aria-label="찾기">
+  <input type="search" id="q" placeholder="주제, 조문, 사건번호" autocomplete="off" spellcheck="false" aria-controls="hits">
+  <ul id="hits" role="listbox" aria-label="찾은 결과"></ul>
+</dialog>
+<dialog id="article" aria-labelledby="article-title"></dialog>
+<dialog id="help" aria-labelledby="help-title">
+  <h2 id="help-title">단축키</h2>
+  <table class="keys"><tbody>
+    <tr><th scope="row">다음 절 · 이전 절</th><td><kbd>J</kbd> <kbd>K</kbd></td></tr>
+    <tr><th scope="row">다음 단원 · 이전 단원</th><td><kbd>N</kbd> <kbd>P</kbd></td></tr>
+    <tr><th scope="row">그림 한 단계 뒤로 · 앞으로</th><td><kbd>←</kbd> <kbd>→</kbd></td></tr>
+    <tr><th scope="row">그림 재생 · 멈춤</th><td><kbd>G</kbd></td></tr>
+    <tr><th scope="row">찾기</th><td><kbd>/</kbd></td></tr>
+    <tr><th scope="row">이어 읽기</th><td><kbd>R</kbd></td></tr>
+    <tr><th scope="row">보던 곳으로 돌아가기</th><td><kbd>B</kbd></td></tr>
+    <tr><th scope="row">차례 · 조문 · 판례</th><td><kbd>H</kbd> <kbd>A</kbd> <kbd>C</kbd></td></tr>
+    <tr><th scope="row">글자 크게 · 작게</th><td><kbd>+</kbd> <kbd>−</kbd></td></tr>
+    <tr><th scope="row">밝은 화면 · 어두운 화면</th><td><kbd>D</kbd></td></tr>
+    <tr><th scope="row">닫기</th><td><kbd>Esc</kbd></td></tr>
+    <tr><th scope="row">이 도움말</th><td><kbd>?</kbd></td></tr>
+  </tbody></table>
+  <form method="dialog"><button class="btn">닫기</button></form>
+</dialog>
+<div id="toast" role="status" hidden></div>
+<button type="button" id="back" hidden>← 보던 곳으로</button>
+<noscript>이 페이지는 자바스크립트가 필요합니다.</noscript>
+</body>
+</html>

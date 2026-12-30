@@ -1,0 +1,22 @@
+{
+  "name": "헌법 읽기 – 5급 공채 1차",
+  "short_name": "헌법 읽기",
+  "description": "5급 공채 1차 헌법을 이야기와 판례, 움직이는 그림으로 읽는 교재",
+  "lang": "ko",
+  "id": "/learn_constitution/",
+  "start_url": "./#/continue",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#f5f6f8",
+  "theme_color": "#f5f6f8",
+  "icons": [
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ],
+  "shortcuts": [
+    { "name": "이어 읽기", "url": "./#/continue" },
+    { "name": "차례", "url": "./#/" },
+    { "name": "판례", "url": "./#/cases" }
+  ]
+}
