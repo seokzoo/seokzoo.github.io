@@ -6,7 +6,7 @@ const KEY = "psat_situ.fsrs.v1"; // 학습 기록은 이 브라우저의 localSt
 const GRADES = [[AGAIN, "어려움", "again"], [GOOD, "익숙함", "good"], [EASY, "쉬움", "easy"]];
 const MARK = ["①", "②", "③", "④", "⑤"];
 const IDS = KINDS.map((k) => k.id);
-const DEFAULTS = { newKinds: 5, newExams: 5, examOrder: "old", retention: 0.9, exam: "", kinds: IDS };
+const DEFAULTS = { newKinds: 5, newExams: 5, noExams: false, examOrder: "old", retention: 0.9, exam: "", kinds: IDS };
 const GUARD = 400; // 답을 고른 키가 이어서 평가로 들어가지 않게 잠깐 막는다(밀리초)
 
 const $ = (sel, el = document) => el.querySelector(sel);
@@ -49,10 +49,10 @@ const yearOf = (q) => q.id.slice(0, 4), noOf = (q) => +q.id.slice(5);
 const examName = (q) => `${yearOf(q)}년 ${noOf(q)}번`;
 const kindCard = (id) => ({ id: `k:${id}`, t: "kind", kind: id });
 const examCard = (q) => ({ id: `e:${q.id}`, t: "exam", kind: q.kind, q });
-/** 학습 범위에 든 카드. 새 카드를 꺼낼 순서대로 늘어놓는다 */
+/** 학습 범위에 든 카드. 새 카드를 꺼낼 순서대로 늘어놓는다. 기출을 제외하면 복습할 때가 된 기출도 빠진다 */
 function active() {
   const on = new Set(store.cfg.kinds), sign = store.cfg.examOrder === "new" ? -1 : 1;
-  const list = exams.filter((q) => on.has(q.kind)).sort((a, b) => sign * (yearOf(a) - yearOf(b)) || noOf(a) - noOf(b));
+  const list = (store.cfg.noExams ? [] : exams).filter((q) => on.has(q.kind)).sort((a, b) => sign * (yearOf(a) - yearOf(b)) || noOf(a) - noOf(b));
   return [...IDS.filter((id) => on.has(id)).map(kindCard), ...list.map(examCard)];
 }
 function currentPlan() {
@@ -104,7 +104,7 @@ function home() {
     ? `<button class="btn primary big" data-act="start">${done ? "이어서 학습" : "학습 시작"} <kbd>Enter</kbd></button>`
     : !cards.length
       ? `<p class="note">학습에 넣은 유형이 없습니다. 유형을 하나 이상 골라 주세요.</p>`
-      : `<p class="note"><strong>오늘 할 일을 마쳤습니다.</strong> 내일 복습할 것은 ${tomorrow}개입니다.</p>${unseen.length ? `<button class="btn" data-act="more">새로 5개 더 보기</button>` : ""}`;
+      : `<p class="note"><strong>오늘 할 일을 마쳤습니다.</strong> 내일 복습할 것은 ${tomorrow}개입니다.</p>${unseen.length ? `<button class="btn" data-act="more">새로 ${Math.min(5, unseen.length)}개 더 보기</button>` : ""}`;
 
   app.innerHTML = `
   <div class="home">
@@ -113,7 +113,7 @@ function home() {
       <dl class="counts">
         <div><dt>복습</dt><dd>${counts.due + counts.again}</dd></div>
         <div><dt>새 유형</dt><dd>${counts.kind}</dd></div>
-        <div><dt>새 기출</dt><dd>${counts.exam}</dd></div>
+        ${store.cfg.noExams ? "" : `<div><dt>새 기출</dt><dd>${counts.exam}</dd></div>`}
       </dl>
       ${main}
       ${store.cfg.kinds.length ? `<a class="btn wide" href="#/practice">약한 유형 연습</a>` : ""}
@@ -203,8 +203,8 @@ function examOne(id) {
   const q = exams.find((x) => x.id === id);
   if (!q) return swap("#/exams");
   if (redo) return solve(examCard(q), "", "study", redo);
-  // 처음 풀거나 복습할 때가 된 기출은 평가까지 하고, 아직 이르면 연습으로 푼다
-  solve(examCard(q), "", isOpen(store.cards[`e:${id}`], Date.now()) ? "study" : "practice");
+  // 처음 풀거나 복습할 때가 된 기출은 평가까지 하고, 아직 이르거나 기출을 학습에서 제외했으면 연습으로 푼다
+  solve(examCard(q), "", !store.cfg.noExams && isOpen(store.cards[`e:${id}`], Date.now()) ? "study" : "practice");
 }
 
 /** "2027. 3. 19." 같은 날짜가 줄 끝에서 나뉘지 않게 한다 */
@@ -222,7 +222,7 @@ function solve(card, seed, mode, again) {
   <div class="study">
     <div class="status">
       <a href="${back}" class="link">끝내기</a>
-      <span class="left">${inStudy ? `<span>복습 <b>${counts.again + counts.due}</b></span><span>새 유형 <b>${counts.kind}</b></span><span>새 기출 <b>${counts.exam}</b></span>` : `<span>${mode === "study" ? "기출" : "연습"}</span>`}</span>
+      <span class="left">${inStudy ? `<span>복습 <b>${counts.again + counts.due}</b></span><span>새 유형 <b>${counts.kind}</b></span>${store.cfg.noExams ? "" : `<span>새 기출 <b>${counts.exam}</b></span>`}` : `<span>${mode === "study" ? "기출" : "연습"}</span>`}</span>
       <span class="right"><span id="timer" title="실전 평균은 문항당 2분 15초">0:00</span>${undoStack.length && mode === "study" ? `<button class="link" data-act="undo" title="직전 평가 취소 (Z)">되돌리기</button>` : ""}<button class="link" data-act="help">단축키</button></span>
     </div>
     <article class="card">
@@ -351,6 +351,7 @@ function examPage(year) {
     <nav class="years" aria-label="연도">${years.map((v) => `<a href="#/exams/${v}" ${v === y ? 'aria-current="page"' : ""}>${v}</a>`).join("")}</nav>
     <p>${y}년 5급 PSAT 상황판단에서 퀴즈 유형 <strong>${list.length}문항</strong>${last.length ? ` · 푼 문항 ${last.length}, 정답 ${last.filter((l) => l[3]).length}` : ""}</p>
     <p class="row"><a class="btn primary" href="#/e/${first.id}">${noOf(first)}번부터 풀기 <kbd>Enter</kbd></a></p>
+    ${store.cfg.noExams ? `<p class="small">설정에서 기출을 제외해 두어 학습에는 나오지 않습니다. 여기서 풀면 결과만 남고 복습 일정은 바뀌지 않습니다.</p>` : ""}
     <ul class="list exams">${list.map((q) => {
       const l = entriesOf(`e:${q.id}`).at(-1);
       return `<li><a href="#/e/${q.id}"><b>${noOf(q)}</b> ${kindOf(q.kind).title}</a><span class="small ${l ? (l[3] ? "ok" : "no") : ""}">${l ? `${l[3] ? "정답" : "오답"} · ${secText(l[4])}` : "안 풂"}</span></li>`;
@@ -365,8 +366,9 @@ function settings() {
   app.innerHTML = `<div class="page settings"><h1>설정</h1>
     <form id="cfg" onsubmit="return false">
       <label><span>하루 새 유형 수<small>유형은 모두 ${KINDS.length}개입니다.</small></span><input type="number" name="newKinds" min="0" max="25" value="${cfg.newKinds}"></label>
-      <label><span>하루 새 기출 수<small>기출은 모두 ${exams.length}문항입니다. 0으로 두면 새 기출이 나오지 않습니다.</small></span><input type="number" name="newExams" min="0" max="300" value="${cfg.newExams}"></label>
-      <label><span>새 기출 순서<small>최근 연도를 실전 연습용으로 아껴 두려면 오래된 연도부터 봅니다.</small></span><select name="examOrder">${option("old", "오래된 연도부터", cfg.examOrder)}${option("new", "최근 연도부터", cfg.examOrder)}</select></label>
+      <label><span>기출 제외<small>켜면 학습에 자동 생성 문제만 나옵니다. 복습할 기출도 나오지 않으며, 끄면 기존 일정대로 다시 나옵니다.</small></span><input type="checkbox" name="noExams" ${cfg.noExams ? "checked" : ""}></label>
+      <label><span>하루 새 기출 수<small>기출은 모두 ${exams.length}문항입니다. 0으로 두면 새 기출은 나오지 않고 복습만 나옵니다.</small></span><input type="number" name="newExams" min="0" max="300" value="${cfg.newExams}" ${cfg.noExams ? "disabled" : ""}></label>
+      <label><span>새 기출 순서<small>최근 연도를 실전 연습용으로 아껴 두려면 오래된 연도부터 봅니다.</small></span><select name="examOrder" ${cfg.noExams ? "disabled" : ""}>${option("old", "오래된 연도부터", cfg.examOrder)}${option("new", "최근 연도부터", cfg.examOrder)}</select></label>
       <label><span>목표 기억률<small>높일수록 자주 복습합니다. 90%가 표준입니다.</small></span><select name="retention">${[0.8, 0.85, 0.9, 0.93, 0.95].map((r) => option(r, `${Math.round(r * 100)}%`, cfg.retention)).join("")}</select></label>
       <label><span>시험일<small>정해 두면 학습한 유형과 기출이 시험 전 마지막 주까지 한 번은 더 나옵니다.</small></span><input type="date" name="exam" value="${cfg.exam}"></label>
     </form>
@@ -416,7 +418,7 @@ const actions = {
   more: () => {
     const { today, fresh } = todayStats(store.log, Date.now()), c = store.cfg, left = active().filter((x) => !store.cards[x.id]);
     const kind = Math.min(5, left.filter((x) => x.t === "kind").length);
-    store.bonus = { day: today, kind: Math.max(0, fresh.kind - c.newKinds) + kind, exam: Math.max(0, fresh.exam - c.newExams) + 5 - kind };
+    store.bonus = { day: today, kind: Math.max(0, fresh.kind - c.newKinds) + kind, exam: Math.max(0, fresh.exam - c.newExams) + (c.noExams ? 0 : 5 - kind) };
     save();
     startStudy();
   },
@@ -458,7 +460,10 @@ app.addEventListener("change", (e) => {
   }
   if (!e.target.closest("#cfg")) return;
   if (name === "newKinds" || name === "newExams") e.target.value = store.cfg[name] = Math.min(+e.target.max, Math.max(0, Math.round(+value) || 0));
-  else store.cfg[name] = name === "retention" ? +value : value;
+  else if (name === "noExams") {
+    store.cfg.noExams = checked;
+    for (const el of document.querySelectorAll("#cfg [name=newExams], #cfg [name=examOrder]")) el.disabled = checked;
+  } else store.cfg[name] = name === "retention" ? +value : value;
   save();
 });
 

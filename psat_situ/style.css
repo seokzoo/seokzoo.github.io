@@ -78,7 +78,7 @@ main { max-width: 1040px; margin: 0 auto; padding: 16px 20px 80px; }
 .today { padding: 24px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); align-self: start; }
 .today > * + * { margin-top: 16px; }
 .today > .btn + .btn { margin-top: 8px; }
-.counts { display: grid; grid-template-columns: repeat(3, 1fr); }
+.counts { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; }
 .counts dt { color: var(--muted); font-size: .9375rem; }
 .counts dd { font-size: 2.5rem; font-weight: 700; line-height: 1.15; letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
 .facts { color: var(--muted); font-size: .9375rem; }
@@ -133,6 +133,8 @@ main { max-width: 1040px; margin: 0 auto; padding: 16px 20px 80px; }
 .settings form label { display: flex; gap: 24px; align-items: center; justify-content: space-between; padding: 14px 0; border-bottom: 1px solid var(--line); font-weight: 600; }
 .settings form small { display: block; color: var(--muted); font-size: .875rem; font-weight: 400; }
 .settings form input, .settings form select { flex: none; width: 160px; min-height: 42px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); font-size: 1rem; }
+.settings form input[type="checkbox"] { width: 22px; min-height: 22px; height: 22px; padding: 0; accent-color: var(--accent); }
+.settings form :disabled { opacity: .45; }
 .settings .row { margin: 16px 0 12px; }
 
 /* 문제 */
